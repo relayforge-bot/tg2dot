@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify ZIP bytes, then configure/build/test a fresh synthetic installation. No live service calls."""
+"""Verify a trusted local build or package the current checkout twice and test it. No live service calls."""
 import argparse
 import hashlib
 import json
@@ -52,6 +52,7 @@ def verify(archive, tmp, cache):
     run(['node', '--test', 'tools/tests/pre-read-timing.test.mjs'])
     # Verify the unconfigured source against its published pin before configure rehashes it.
     run(['node', 'scripts/build-serverless-bundle.mjs'], root/'sender')
+    run(['node', 'tools/demo.mjs'])
     run([sys.executable, 'tools/test-setup.py'])
     config = dict(sender_project_id='appgprj_fixture_sender', receiver_project_id='appgprj_fixture_receiver',
                   receiver_origin='https://Receiver.Example.com:443/', verified_bot_id=200000002,
@@ -71,11 +72,22 @@ def verify(archive, tmp, cache):
 
 if __name__ == '__main__':
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('archive', type=pathlib.Path)
+    p.add_argument('archive', nargs='?', type=pathlib.Path,
+                   help='Trusted source ZIP (default: build and compare two temporary archives)')
     p.add_argument('--cache', type=pathlib.Path, help='Optional npm cache directory')
     a = p.parse_args()
     try:
         with tempfile.TemporaryDirectory(prefix='tg2dot-release-') as d:
-            verify(a.archive.resolve(), pathlib.Path(d), a.cache.resolve() if a.cache else None)
+            tmp = pathlib.Path(d)
+            if a.archive:
+                archive = a.archive.resolve()
+            else:
+                archive, repeat = tmp/'first.zip', tmp/'second.zip'
+                for output in (archive, repeat):
+                    subprocess.run([sys.executable, str(pathlib.Path(__file__).with_name('package.py')), str(output)], check=True)
+                if archive.read_bytes() != repeat.read_bytes():
+                    raise ValueError('Source packages differ between builds')
+                print('PASS: reproducible source package', flush=True)
+            verify(archive, tmp/'checkout', a.cache.resolve() if a.cache else None)
     except (ValueError, subprocess.CalledProcessError) as exc:
         sys.exit(str(exc))

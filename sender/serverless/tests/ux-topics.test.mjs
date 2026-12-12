@@ -385,7 +385,7 @@ test('topic ingress marks a queued item once and returns status only to the veri
   assert.equal(reactions.length, 1);
   assert.equal(reactions[0].reaction[0].emoji, '⚡');
   assert.equal((await f.handler(status.message, { update: status })).handled, true);
-  assert.deepEqual(f.calls, [{ text: 'В очереди: 1. Заблокировано: 0.', chat_id: binding.chat_id, message_thread_id: 7 }]);
+  assert.deepEqual(f.calls, [{ text: 'В очереди: 1. Заблокировано: 0.\n/drain запускает передачу только новых сообщений.', chat_id: binding.chat_id, message_thread_id: 7 }]);
   assert.equal(f.sql.prepare('SELECT count(*) n FROM dot_bridge_ux_inbox').get().n, 1);
 });
 
@@ -402,14 +402,181 @@ test('only a direct owner /brief updates or clears the current open topic', asyn
   f.tick(10000);
   assert.equal((await command(101, 10, '/brief -', { forward_origin: {} })).ignored, true);
   assert.equal((await command(102, 10, '/brief next\nline')).code, 'invalid_topic_brief');
-  assert.equal((await command(103, 10, '/brief ' + 'x'.repeat(321))).code, 'invalid_topic_brief');
+  assert.match(f.calls.at(-1).text, /не сохранено/);
+  f.tick(10000);
+  assert.equal((await command(103, 20, '/brief ' + 'x'.repeat(321))).code, 'invalid_topic_brief');
   assert.equal(brief(), 'Monthly reports');
-  assert.equal((await command(104, 10, '/brief -')).ok, true);
+  f.tick(10000);
+  assert.equal((await command(104, 30, '/brief -')).ok, true);
   assert.equal(brief(), null);
   f.tick(10000);
   f.sql.exec("UPDATE dot_bridge_topics SET state='closed' WHERE thread_id=7");
-  assert.equal((await command(105, 20, '/brief stale')).ok, false);
+  assert.equal((await command(105, 40, '/brief stale')).ok, false);
   assert.equal(brief(), null);
-  assert.equal(f.calls.length, 2);
+  assert.equal(f.calls.length, 4);
   assert.equal(f.sql.prepare('SELECT count(*) n FROM dot_bridge_ux_inbox').get().n, 0);
+});
+
+function ownerCommand(f, id, text, patch = {}) {
+  const incoming = update(id, { date: T + (id - 100) * 10, text, ...patch });
+  return f.handler(incoming.message, { update: incoming });
+}
+
+test('help and start stay in the verified topic, share the replay fence and never reach dot', async t => {
+  const f = await fixture(t);
+  for (const patch of [{ forward_origin: {} }, { quote: {} }, { reply_to_message: {} }, { via_bot: {} }])
+    assert.equal((await ownerCommand(f, 100, '/help', patch)).ignored, true);
+  assert.equal((await ownerCommand(f, 100, '/start', { from: { id: 1, is_bot: false } })).ok, false);
+  assert.equal((await ownerCommand(f, 100, '/start')).handled, true);
+  assert.equal((await ownerCommand(f, 100, '/start')).ignored, true);
+  assert.equal((await ownerCommand(f, 101, '/drain')).ignored, true);
+  f.tick(20000);
+  assert.equal((await ownerCommand(f, 102, '/help')).ok, true);
+  assert.equal(f.calls.length, 2);
+  for (const call of f.calls) {
+    assert.equal(call.message_thread_id, 7);
+    for (const word of ['/status', '/drain', '/brief', '10', '⚡', '👀']) assert.ok(call.text.includes(word));
+  }
+  assert.equal(f.sql.prepare('SELECT count(*) n FROM dot_bridge_ux_inbox').get().n, 0);
+  f.sql.exec("UPDATE dot_bridge_topics SET state='closed'");
+  f.tick(10000);
+  assert.equal((await ownerCommand(f, 103, '/help')).ok, false);
+  assert.equal(f.calls.length, 2);
+});
+
+test('brief readback is local, plain text without previews and isolated by topic', async t => {
+  const f = await fixture(t);
+  const brief = 'План *А* https://example.invalid';
+  assert.equal((await ownerCommand(f, 100, '/brief ' + brief)).ok, true);
+  f.tick(10000);
+  assert.equal((await ownerCommand(f, 101, '/brief')).ok, true);
+  assert.ok(f.calls[1].text.includes(brief));
+  assert.equal(f.calls[1].parse_mode, undefined);
+  assert.equal(f.calls[1].link_preview_options.is_disabled, true);
+  f.tick(10000);
+  assert.equal((await ownerCommand(f, 102, '/brief', { message_thread_id: 8 })).ok, true);
+  assert.equal(f.calls[2].message_thread_id, 8);
+  assert.ok(!f.calls[2].text.includes(brief));
+  assert.match(f.calls[2].text, /\/brief /);
+  assert.equal(f.sql.prepare('SELECT topic_brief FROM dot_bridge_topics WHERE thread_id=7').get().topic_brief, brief);
+});
+
+test('status counts only pending identities and exposes no payload, topic or reason', async t => {
+  const f = await fixture(t);
+  for (const id of [1, 2, 3, 4, 5]) {
+    const item = update(id, { text: 'private-content', message_thread_id: id });
+    assert.equal((await f.handler(item.message, { update: item })).queued, true);
+  }
+  f.sql.exec(`INSERT INTO dot_bridge_delivery(relay_version,update_id,payload_sha256,scope,phase,attempts,reason)
+    SELECT 2,update_id,payload_sha256,'private-scope',
+      CASE update_id WHEN 1 THEN 'reconcile' WHEN 2 THEN 'sending' ELSE 'blocked' END,1,'private-reason'
+      FROM dot_bridge_ux_inbox;
+    UPDATE dot_bridge_ux_inbox SET state='accepted',accepted_at=1 WHERE update_id=4;
+    UPDATE dot_bridge_delivery SET payload_sha256='different' WHERE update_id=5`);
+  const snapshot = () => f.sql.prepare('SELECT * FROM dot_bridge_delivery').all();
+  const before = snapshot();
+  assert.equal((await ownerCommand(f, 100, '/status')).ok, true);
+  const { text } = f.calls[0];
+  assert.match(text, /В очереди: 4/);
+  assert.match(text, /Заблокировано: 1/);
+  assert.match(text, /Сверка: 1/);
+  assert.match(text, /Передача: 1/);
+  assert.doesNotMatch(text, /private/);
+  assert.deepEqual(snapshot(), before);
+});
+
+test('help does not reissue an uncertain reply or reroute to General', async t => {
+  const f = await fixture(t);
+  f.api.sendMessage = async input => { f.calls.push(input); throw Error('lost ACK'); };
+  assert.equal((await ownerCommand(f, 100, '/help')).code, 'command_outcome_uncertain');
+  f.tick(20000);
+  assert.equal((await ownerCommand(f, 100, '/help')).ignored, true);
+  assert.equal(f.calls.length, 1);
+  assert.equal(f.calls[0].message_thread_id, 7);
+});
+
+test('unsupported visual media receive one actionable notice, never a callback or General fallback', async t => {
+  const f = await fixture(t);
+  const media = (id, kind, patch = {}) => {
+    const item = update(id, { [kind]: { file_id: 'private_id' }, caption: 'private caption', ...patch });
+    delete item.message.text;
+    return f.handler(item.message, { update: item });
+  };
+  for (const [i, kind] of ['video', 'video_note', 'sticker', 'animation'].entries()) {
+    const results = await Promise.all([media(i + 1, kind), media(i + 1, kind)]);
+    assert.ok(results.every(r => r.code === 'unsupported_owner_update'));
+    assert.equal(f.calls.length, i + 1);
+    assert.equal(f.calls[i].message_thread_id, 7);
+    assert.match(f.calls[i].text, /фото/);
+    assert.doesNotMatch(f.calls[i].text, /private/);
+  }
+  await media(10, 'video', { from: { id: 2, is_bot: false } });
+  await media(11, 'video', { guest_query_id: 'guest' });
+  await media(12, 'video', { video: {} });
+  await media(14, 'sticker', { video: { file_id: 'other' } });
+  await media(15, 'video', { voice: { file_id: 'other' } });
+  await media(16, 'animation', { document: { file_id: 'same_animation' } });
+  assert.equal(f.calls.length, 5);
+  f.sql.exec("UPDATE dot_bridge_topics SET state='closed'");
+  await media(13, 'video');
+  assert.equal(f.calls.length, 5);
+  assert.equal(f.sql.prepare('SELECT count(*) n FROM dot_bridge_ux_inbox').get().n, 0);
+  assert.equal(f.sql.prepare("SELECT count(*) n FROM dot_bridge_rejections WHERE notice_state='sent'").get().n, 5);
+});
+
+test('drain shows partial acceptance and failure without repeating the command', async t => {
+  const f = await fixture(t);
+  let drains = 0;
+  f.handler = createIngressHandler({ db: f.db, api: f.api, now: () => T * 1000, crypto: webcrypto,
+    drainPending: async () => {
+      drains++;
+      return { ok: false, accepted_count: 1, rejected_count: 1, failed_count: 1 };
+    } });
+  assert.equal((await ownerCommand(f, 100, '/drain')).ok, true);
+  assert.equal((await ownerCommand(f, 100, '/drain')).ignored, true);
+  assert.equal(drains, 1);
+  assert.match(f.calls[0].text, /Передано из очереди: 1/);
+  assert.match(f.calls[0].text, /Отклонено: 1/);
+  assert.match(f.calls[0].text, /не подтверждена/);
+});
+
+test('status includes both inbox versions without counting unrelated delivery rows', async t => {
+  const f = await fixture(t);
+  const incoming = update(1);
+  assert.equal((await f.handler(incoming.message, { update: incoming })).queued, true);
+  const raw = JSON.stringify(update(2));
+  f.sql.prepare(`INSERT INTO dot_bridge_inbox
+    (update_id,message_id,message_date,payload_json,payload_sha256,state,created_at)
+    VALUES(2,202,?,?,?,'pending',?)`).run(T, raw, createHash('sha256').update(raw).digest('hex'), T * 1000);
+  f.sql.exec(`INSERT INTO dot_bridge_delivery(relay_version, update_id, payload_sha256, scope, phase)
+    SELECT 1, update_id, payload_sha256, 'old', 'blocked' FROM dot_bridge_inbox;
+    INSERT INTO dot_bridge_delivery(relay_version, update_id, payload_sha256, scope, phase)
+    SELECT 1, update_id, payload_sha256, 'stale', 'blocked' FROM dot_bridge_ux_inbox`);
+  assert.equal((await ownerCommand(f, 100, '/status')).ok, true);
+  assert.match(f.calls[0].text, /В очереди: 2. Заблокировано: 1/);
+  assert.doesNotMatch(f.calls[0].text, /\/drain/);
+});
+
+test('brief accepts 320 UTF-16 units and keeps the last valid value on malformed input', async t => {
+  const f = await fixture(t);
+  const saved = '🌱'.repeat(160);
+  assert.equal((await ownerCommand(f, 100, '/brief ' + saved)).ok, true);
+  for (const [i, text] of [saved + 'x', '\ud800', '\udfff', 'a\u202eb', 'a\tb'].entries()) {
+    f.tick(10000);
+    assert.equal((await ownerCommand(f, 101 + i, '/brief ' + text)).code, 'invalid_topic_brief');
+    assert.match(f.calls.at(-1).text, /не сохранено/);
+  }
+  assert.equal(f.sql.prepare('SELECT topic_brief FROM dot_bridge_topics').get().topic_brief, saved);
+});
+
+test('a command prefix in ordinary text, a bot link payload or a caption remains content', async t => {
+  const f = await fixture(t);
+  for (const [i, text] of ['/help me', '/start project', '/briefly', '/status@another_bot', 'Покажи /help'].entries()) {
+    assert.equal((await ownerCommand(f, 100 + i, text)).queued, true);
+  }
+  const item = update(110, { document: { file_id: 'fixture' }, caption: '/help' });
+  delete item.message.text;
+  assert.equal((await f.handler(item.message, { update: item })).queued, true);
+  assert.deepEqual(f.calls, []);
+  assert.equal(f.sql.prepare('SELECT count(*) n FROM dot_bridge_ux_inbox').get().n, 6);
 });

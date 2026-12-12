@@ -72,6 +72,17 @@ function utf8(text) {
   return new Uint8Array(bytes);
 }
 const file = value => record(value) && typeof value.file_id === 'string' && /^[A-Za-z0-9_-]{1,1024}$/.test(value.file_id);
+// Unsupported user media can receive a hint. Keep service events and malformed
+// mixtures silent. Telegram can include a document alongside an animation.
+const VISUAL = ['video', 'video_note', 'sticker', 'animation'];
+function unsupportedVisual(message) {
+  const kinds = UNSUPPORTED.filter(kind => has(message, kind));
+  if (kinds.length !== 1 || !VISUAL.includes(kinds[0]) || !file(message[kinds[0]])) return false;
+  if (has(message, 'text') || (has(message, 'caption') &&
+      (typeof message.caption !== 'string' || message.caption.length > 1024))) return false;
+  return MEDIA.every(kind => !has(message, kind) ||
+    (kind === 'document' && kinds[0] === 'animation' && file(message.document)));
+}
 function supportedMessage(message) {
   if (UNSUPPORTED.some(key => has(message, key))) return false;
   const media = MEDIA.filter(key => message[key] !== undefined);
@@ -127,7 +138,6 @@ export function createIngressHandler({ db, api, relay, drainPending, crypto: cry
       const ordinary=typeof message.text==='string'&&!MEDIA.some(k=>has(message,k))&&!UNSUPPORTED.some(k=>has(message,k));
       const rejectSize=async()=>{if(ordinary)await rejectionNotice(ctx.update,'payload_too_large',{db,api,config,crypto,now});return fail('owner_update_too_large');};
       if(!bytes||ordinary&&message.text.length>16384)return rejectSize();
-      if(!ux&&!supportedMessage(message))return fail('unsupported_owner_update');
       const digest = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)), n => n.toString(16).padStart(2, '0')).join('');
       const current = await db.get(CONFIG_SQL, {});
       if (!matchingBinding(current, config) || current.enabled !== 1) return fail('management_binding_mismatch');
@@ -143,7 +153,15 @@ export function createIngressHandler({ db, api, relay, drainPending, crypto: cry
       }
       if (ux && !legacyStored) {
         if ((await applyTopicService(message, ux, db)).handled) return { ok: true, handled: true, queued: false, automatic_retry_allowed: false };
-        if (!supportedMessage(message)) return fail('unsupported_owner_update');
+      }
+      if (!supportedMessage(message)) {
+        if (unsupportedVisual(message) && !legacyStored &&
+            (!ux || !await db.get('SELECT update_id FROM dot_bridge_ux_inbox WHERE update_id=:id', { ':id': value.update_id }))) {
+          await rejectionNotice(value, 'unsupported_update', { db, api, config, crypto, now });
+        }
+        return fail('unsupported_owner_update');
+      }
+      if (ux && !legacyStored) {
         let topic = await db.get('SELECT * FROM dot_bridge_topics WHERE thread_id=:id', { ':id': message.message_thread_id ?? 0 });
         // Only this fully authenticated Telegram ingress seam can discover an
         // existing private topic. Never derive IDs/names from text, replies or

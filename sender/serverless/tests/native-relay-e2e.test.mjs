@@ -139,7 +139,7 @@ function verifyReceipt(receipt, prefix) {
   return JSON.parse(Buffer.from(encoded, 'base64url'));
 }
 
-async function replyThroughSender(t, f, receipt, {version=1,messageId=201,threadId=null}={}) {
+async function replyThroughSender(t, f, receipt, {version=1,messageId=201,threadId=null, text='Synthetic local reply', firstCall=0}={}) {
   const sender = senderDatabase(); t.after(() => sender.sql.close());
   sender.sql.prepare('INSERT INTO probe_owner VALUES(1,?)').run(owner);
   sender.sql.prepare('INSERT INTO telegram_binding VALUES(1,?,?,?,?,?,?,?,?)').run(owner, binding.bot_id, binding.chat_id, binding.sender_id, 1, 1, 'fixture', 1);
@@ -157,7 +157,7 @@ async function replyThroughSender(t, f, receipt, {version=1,messageId=201,thread
       return Response.json({ ok: true, result: { result: await f.entries['endpoints/dotBridge'](body.args, body.ctx) } });
     },
   }) };
-  const args = { receipt, text: 'Synthetic local reply' };
+  const args = { receipt, text };
   const call = value => runBridgeTool('telegram_reply_to_bridge', value, { db: sender.DB, userId: owner,
     token: '100000002:fixture_only_bot_token', secret, receiverUrl, runtime, now: f.now,
     fetcher: async () => assert.fail('No legacy Telegram HTTP request is permitted'),
@@ -167,7 +167,7 @@ async function replyThroughSender(t, f, receipt, {version=1,messageId=201,thread
   assert.equal(runtimeRequests.length, version===2?2:1);
   assert.deepEqual(runtimeRequests.map(r=>r.args.operation),version===2?['resolve_ux_payload','reply']:['reply']);
   assert.deepEqual(runtimeRequests[0].ctx.receipt_proof, verifyReceipt(receipt, 'telegram-bridge-receipt-v'+version+'.'));
-  assert.deepEqual(f.apiCalls.filter(call => call.method === 'sendMessage'), [{ method: 'sendMessage', params: {
+  assert.deepEqual(f.apiCalls.slice(firstCall).filter(call => call.method === 'sendMessage'), [{ method: 'sendMessage', params: {
     chat_id: binding.chat_id, ...(threadId?{message_thread_id:threadId}:{}), text: args.text, reply_parameters: { message_id: messageId, allow_sending_without_reply: false }, link_preview_options: { is_disabled: true },
   } }]);
   assert.equal(f.nativeSql.prepare("SELECT state FROM dot_bridge_attempts WHERE kind='reply'").get().state, 'sent');
@@ -269,4 +269,56 @@ test('native5 bounded recovery retries known HTTP503 with same identity and full
  f.setCallbackStatus(204);assert.equal((await f.relay('drain')).attempted_count,0);f.tick(1000);assert.equal((await f.relay('drain')).accepted_count,1);
  const after=f.receiver.sql.prepare('SELECT * FROM telegram_updates').get();assert.equal(after.event_id,before.event_id);assert.equal(after.envelope,before.envelope);assert.equal(after.text,u.message.text);assert.equal(f.callbacks.length,2);
  const read=await f.read(after.event_id);assert.equal(read.text,u.message.text);assert.equal(verifyReceipt(read.receipt,'telegram-bridge-receipt-v1.').text_sha256,hash(u.message.text));
+});
+
+test('tg2dot offline demo', async t => {
+  const f = await fixture(t, { ux: true, loseFirstAck: true });
+  const inTopic = (id, text) => {
+    const value = f.update(id);
+    Object.assign(value.message, { message_thread_id: 7, is_topic_message: true, text });
+    return f.handle(value);
+  };
+  const sent = () => f.apiCalls.filter(call => call.method === 'sendMessage').map(call => call.params);
+  const brief = 'Поездка в Казань';
+  assert.equal((await inTopic(100, '/brief ' + brief)).handled, true);
+  assert.equal(sent()[0].message_thread_id, 7);
+  assert.equal(f.callbacks.length, 0);
+  t.diagnostic('01  Telegram    /brief Поездка в Казань');
+
+  const question = 'Поезд в 18:40. Когда выйти, если идти 25 минут и нужен запас 15 минут?';
+  const first = await inTopic(101, question);
+  assert.equal(first.queued, true);
+  assert.equal(first.delivery.failed_count, 1);
+  assert.equal(f.callbacks.length, 1);
+  const { body, raw } = f.callbacks[0];
+  assert.equal(body.name, 'telegram.message');
+  assert.ok(!raw.includes(question) && !raw.includes(brief));
+  t.diagnostic('02  Receiver    Событие принято. Имитируем потерю подтверждения.');
+
+  f.tick(10000);
+  assert.equal((await inTopic(102, '/status')).ok, true);
+  assert.match(sent()[1].text, /Сверка: 1/);
+  f.tick(10000);
+  assert.equal((await inTopic(103, '/drain')).ok, true);
+  assert.match(sent()[2].text, /Передано из очереди: 0/);
+  assert.equal(f.nativeSql.prepare('SELECT phase FROM dot_bridge_delivery').get().phase, 'reconcile');
+  t.diagnostic('03  Очередь     /status показывает сверку. /drain не отправляет копию.');
+
+  f.reopenReceiver();
+  assert.equal((await f.relay('drain')).accepted_count, 1);
+  assert.equal(f.deliveries.length, 1);
+  assert.equal(f.callbacks.length, 1);
+  const read = await f.read(body.data.event_id);
+  assert.equal(read.text, question);
+  assert.equal(read.context.topic.topic_brief, brief);
+  assert.deepEqual(read.route, { kind: 'topic', thread_id: 7 });
+  t.diagnostic('04  Relay       После перезапуска подпись проверена. Событие одно.');
+  t.diagnostic('05  Вопрос      ' + question);
+
+  const text = 'Выходите в 18:00. Будете на вокзале в 18:25.';
+  await replyThroughSender(t, f, read.receipt, { version: 2, threadId: 7, messageId: 201, text, firstCall: f.apiCalls.length });
+  assert.equal(sent().length, 4);
+  assert.ok(sent().every(call => call.message_thread_id === 7));
+  t.diagnostic('06  Ответ       ' + text);
+  t.diagnostic('07  Sender      Повторный вызов вернул прежний результат. В теме один ответ.');
 });

@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 320" width="1200" height="320" role="img" aria-labelledby="title desc">
+  <title id="title">tg2dot · Ваш dot в Telegram</title>
+  <desc id="desc">Бумажный самолёт и светящаяся точка на двух встречных траекториях.</desc>
+  <defs>
+    <linearGradient id="night" x2="1" y2=".45">
+      <stop stop-color="#071326"/><stop offset=".6" stop-color="#0a2340"/><stop offset="1" stop-color="#102039"/>
+    </linearGradient>
+    <radialGradient id="aura">
+      <stop stop-color="#39f6cd" stop-opacity=".32"/><stop offset="1" stop-color="#39f6cd" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="wing" x2=".8" y2="1">
+      <stop stop-color="#fff"/><stop offset="1" stop-color="#89dfff"/>
+    </linearGradient>
+    <linearGradient id="rail" x2="1" y2="0">
+      <stop stop-color="#53baff"/><stop offset="1" stop-color="#73f8cf"/>
+    </linearGradient>
+    <pattern id="grid" width="26" height="26" patternUnits="userSpaceOnUse">
+      <circle cx="1" cy="1" r="1.2" fill="#80caff" opacity=".21"/>
+    </pattern>
+    <clipPath id="frame"><rect width="1200" height="320" rx="28"/></clipPath>
+  </defs>
+  <g clip-path="url(#frame)">
+    <rect width="1200" height="320" fill="url(#night)"/>
+    <rect x="520" width="680" height="320" fill="url(#grid)"/>
+    <g fill="none" stroke="#6acfff" opacity=".16">
+      <circle cx="1008" cy="132" r="120"/><circle cx="1008" cy="132" r="172"/>
+      <circle cx="1008" cy="132" r="224"/><circle cx="1008" cy="132" r="276"/>
+    </g>
+    <circle cx="1008" cy="132" r="178" fill="url(#aura)"/>
+    <g fill="none" stroke="url(#rail)" stroke-width="3" stroke-linecap="round">
+      <path d="M564 245C719 255 816 41 978 117" stroke-dasharray="3 12"/>
+      <path d="M1037 142C1168 221 831 320 695 221"/>
+    </g>
+    <path d="m808 254 21-7-4 18Z" fill="#71dff3"/>
+    <g transform="translate(648 107) rotate(-8 80 75)">
+      <path d="M0 55 166 0 59 85Z" fill="#fff"/>
+      <path d="m59 85 107-85-96 129Z" fill="#409ed9"/>
+      <path d="m70 129 96-129-62 103Z" fill="#2076b2"/>
+      <path d="M76 83 166 0 131 137Z" fill="url(#wing)"/>
+    </g>
+    <circle cx="1008" cy="132" r="52" stroke="#7cffda" stroke-width="2" fill="#0c494b"/>
+    <circle cx="1008" cy="132" r="31" fill="#77ffda"/>
+    <circle cx="1000" cy="124" r="12" fill="#d0fff4"/>
+    <g fill="#b4ffef"><path d="M902 45q0 14 14 14-14 0-14 14 0-14-14-14 14 0 14-14M1091 199q0 10 10 10-10 0-10 10 0-10-10-10 10 0 10-10"/></g>
+    <g font-family="Arial, Helvetica, sans-serif">
+      <text x="71" y="180" font-size="136" font-weight="bold" letter-spacing="-7" fill="#f5fbff">tg<tspan fill="#73f8cf">2</tspan>dot</text>
+      <text x="79" y="249" font-size="36" fill="#b5d8f7">Ваш dot в Telegram</text>
+    </g>
+  </g>
+</svg>

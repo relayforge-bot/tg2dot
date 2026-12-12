@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 const read=name=>readFileSync(new URL(name==='lib/ux-contract'?'../../shared/ux-contract.mjs':'../serverless/tgcloud/'+name+'.js',import.meta.url),'utf8');
 const sourceHash=sources=>createHash('sha256').update(JSON.stringify(Object.entries(sources).sort(([a],[b])=>a<b?-1:a>b?1:0))).digest('hex');
 // Fresh-install lineage only. Changes require explicit local config/review, never live rotation.
-const reviewedHash='6d11adc673607775b7ec19f1e52bef96169a02bd77d29d9eb47055d47f5d336a';
+const reviewedHash='20b83530977e86a499c2a6adf200198734204e83bf3d55200e7f9ebdd7905a0f';
 const reviewed=JSON.parse(readFileSync(new URL('../serverless/reviewed/current.json',import.meta.url),'utf8'));
 assert.equal(reviewed.lineage,'telegram-dot-workflow-v3');assert.equal(reviewed.revision,1);assert.equal(reviewed.source_sha256,reviewedHash);
 const bundleModules={

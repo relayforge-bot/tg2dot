@@ -1,0 +1,43 @@
+name: Ошибка
+description: Сообщить об ошибке установки, доставки или сборки
+title: "[Ошибка] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Используйте вымышленные данные. Не публикуйте переписку, вложения, токены,
+        квитанции, ID, служебные адреса и полные логи. Для уязвимостей следуйте SECURITY.md.
+  - type: dropdown
+    id: area
+    attributes:
+      label: Где произошла ошибка?
+      options:
+        - Демо или сборка
+        - Установка и доступы
+        - Получение сообщения
+        - Ответ в Telegram
+        - Вложения или голос
+        - Команды и темы
+        - Подтверждение действия
+        - Другое
+    validations:
+      required: true
+  - type: input
+    id: versions
+    attributes:
+      label: Версия проекта и окружение
+      description: Укажите commit, версии Node.js и Python, если они известны.
+  - type: textarea
+    id: steps
+    attributes:
+      label: Как воспроизвести на тестовых данных?
+      description: Если результат отправки неизвестен, не повторяйте её ради отчёта.
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: Что вы ожидали и что произошло?
+      description: Достаточно обезличенного кода ошибки и последовательности статусов.
+    validations:
+      required: true

@@ -1,0 +1,18 @@
+name: Предложение
+description: Описать сценарий, который хочется упростить
+title: "[Идея] "
+body:
+  - type: textarea
+    id: task
+    attributes:
+      label: Что вы хотите сделать в Telegram или dot?
+      description: Опишите задачу на вымышленном примере без переписки, ключей и личных данных.
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: Как вы поймёте, что задача решена?
+      description: Приведите пример сообщения и ожидаемого ответа или действия.
+    validations:
+      required: true

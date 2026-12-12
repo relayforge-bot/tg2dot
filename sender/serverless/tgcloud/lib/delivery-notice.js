@@ -24,7 +24,7 @@ export async function rejectionNotice(update,reason,{db,api,config,crypto,now}){
  const runtime=createRuntime({db,api,crypto,now}),ctx={contract:'dot-bridge-management-v1',owner_id:config.owner_id,bot_id:config.bot_id};
  const notification_key='delivery_rejected_'+update.update_id,text={
   payload_too_large:'Сообщение не доставлено: превышен допустимый размер. Разделите текст на несколько сообщений.',
-  unsupported_update:'Сообщение не доставлено: этот формат пока не поддерживается.',
+  unsupported_update:'Сообщение не доставлено: этот формат пока не поддерживается. Пришлите текст, фото, документ или голосовое.',
   before_accept_after:'Сообщение не доставлено: оно отправлено до начала приёма сообщений.',
   future_message:'Сообщение не доставлено: время отправки находится в\u00a0будущем.',
   payload_conflict:'Доставка этой версии сообщения остановлена: данные не совпали с\u00a0ранее сохранёнными.'

@@ -23,11 +23,5 @@ jobs:
         with:
           node-version: '24.19.0'
           package-manager-cache: false
-      - name: Build portable archive
-        run: python3 tools/package.py "$RUNNER_TEMP/tg2dot-portable.zip"
-      - name: Verify fresh installation from archive
-        run: python3 tools/verify-release.py "$RUNNER_TEMP/tg2dot-portable.zip"
-      - name: Check reproducible packaging
-        run: |
-          python3 tools/package.py "$RUNNER_TEMP/tg2dot-portable-repeat.zip"
-          cmp "$RUNNER_TEMP/tg2dot-portable.zip" "$RUNNER_TEMP/tg2dot-portable-repeat.zip"
+      - name: Verify reproducible packaging, offline demo and fresh installation
+        run: python3 tools/verify-release.py
