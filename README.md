@@ -3,13 +3,14 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/sernote/tg2dot/releases/tag/v1"><img src="https://img.shields.io/badge/release-v1-186759" alt="Релиз v1"></a>
   <a href="https://github.com/sernote/tg2dot/actions/workflows/verify.yml"><img src="https://github.com/sernote/tg2dot/actions/workflows/verify.yml/badge.svg?branch=main" alt="Проверка main"></a>
   <a href="docs/DEVELOPMENT.md"><img src="https://img.shields.io/badge/Node.js-24-32744b" alt="Node.js 24"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-276693" alt="MIT"></a>
 </p>
 
 <p align="center">
-  <a href="#demo">Демо</a> · <a href="#setup">Установка</a> · <a href="#commands">Команды</a> · <a href="docs/TROUBLESHOOTING.md">Помощь</a> · <a href="docs/README.en.md">English</a>
+  <a href="#setup">Установка</a> · <a href="#demo">Демо</a> · <a href="#commands">Команды</a> · <a href="docs/TROUBLESHOOTING.md">Помощь</a> · <a href="docs/README.en.md">English</a>
 </p>
 
 **Пишите своему dot прямо из Telegram.** Отправьте боту билет и спросите, во сколько выйти из дома. Тот же dot, с которым вы планировали поездку, получит вопрос и файл. Ответ придёт в исходную тему.
@@ -26,7 +27,7 @@
 
 [**Попробуйте интерактивное демо**](docs/demo.html) · [**Подключите свой Telegram**](#setup)
 
-Скачайте `docs/demo.html` и откройте его в браузере. Пройдите через сбой связи, соберите фото и видео в альбом, переключите меню и подтвердите или отклоните действие. Это автономная модель интерфейса с готовыми ответами.
+На странице `docs/demo.html` нажмите **Download raw file** и откройте скачанный файл в браузере. Пройдите через сбой связи, соберите фото и видео в альбом, переключите меню и подтвердите или отклоните действие. Это автономная модель интерфейса с готовыми ответами.
 
 <details>
 <summary>Проверить доставку на настоящем коде моста</summary>
@@ -59,7 +60,7 @@ node tools/demo.mjs
 Вставьте в тот разговор dot, куда должны приходить сообщения из Telegram.
 
 ```text
-Установи мне tg2dot из https://github.com/sernote/tg2dot по AGENTS.md.
+Установи мне tg2dot из https://github.com/sernote/tg2dot по тегу v1 и инструкции AGENTS.md.
 Проверь доступы и продолжи с того места, где остановились.
 Позови меня для ключей и подтверждений или если что-то мешает.
 Проверь подключение без тестовой переписки.

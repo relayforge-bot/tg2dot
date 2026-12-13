@@ -2,7 +2,7 @@
 
 Send your bot a ticket and ask when to leave for the station. The dot conversation where you installed the bridge receives the question and the file. Its answer goes back to the original Telegram topic. Each topic has its own brief and delivery order. They share one dot conversation.
 
-[Русский](../README.md) · [Setup](SETUP.md) · [Security](../SECURITY.md) · [Contributing](../CONTRIBUTING.md)
+[Русский](../README.md) · [Release v1](https://github.com/sernote/tg2dot/releases/tag/v1) · [Setup](SETUP.md) · [Security](../SECURITY.md) · [Contributing](../CONTRIBUTING.md)
 
 <picture>
   <source media="(max-width: 680px)" srcset="assets/conversation-mobile.svg">
@@ -26,7 +26,7 @@ The demo runs the native handler, Receiver, Telegram task and Sender with tempor
 Paste this in the dot conversation that should receive Telegram messages.
 
 ```text
-Install tg2dot from https://github.com/sernote/tg2dot following AGENTS.md.
+Install tg2dot from https://github.com/sernote/tg2dot at tag v1 following AGENTS.md.
 Check prerequisites and resume an existing setup if appropriate.
 Only ask for secrets in protected settings, confirmations or a blocker.
 Verify the connection without a test conversation.
