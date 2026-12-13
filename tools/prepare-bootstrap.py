@@ -2,12 +2,13 @@
 """Prepare a fresh owner-private Sender bootstrap. No network or credentials."""
 import json
 import pathlib
+import re
 import sys
 
 from local_install import lock_installation, write_atomic
 
 root = pathlib.Path(__file__).resolve().parents[1]
-if len(sys.argv) != 2 or not sys.argv[1].startswith('appgprj_'):
+if len(sys.argv) != 2 or not re.fullmatch(r'appgprj_[a-zA-Z0-9_-]+', sys.argv[1]) or 'REPLACE' in sys.argv[1]:
     sys.exit('Usage: python3 tools/prepare-bootstrap.py EXACT_NEW_SENDER_PROJECT_ID')
 project_id = sys.argv[1]
 lock = lock_installation(root)

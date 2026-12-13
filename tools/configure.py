@@ -27,7 +27,8 @@ def source_files(component):
 
 p = argparse.ArgumentParser(description=__doc__)
 p.add_argument('config')
-config = json.loads(pathlib.Path(p.parse_args().config).read_text())
+source = p.parse_args().config
+config = json.load(sys.stdin) if source == '-' else json.loads(pathlib.Path(source).read_text())
 expected = {'sender_project_id', 'receiver_project_id', 'receiver_origin', 'verified_bot_id',
             'verified_owner_chat_id', 'fresh_install_ack'}
 if set(config) != expected or config['fresh_install_ack'] is not True:
@@ -35,7 +36,7 @@ if set(config) != expected or config['fresh_install_ack'] is not True:
 if config['sender_project_id'] == config['receiver_project_id']:
     sys.exit('Sender and Receiver must be distinct Sites projects.')
 for k in ('sender_project_id', 'receiver_project_id'):
-    if not isinstance(config[k], str) or not config[k].startswith('appgprj_') or 'REPLACE' in config[k]:
+    if not isinstance(config[k], str) or not re.fullmatch(r'appgprj_[a-zA-Z0-9_-]+', config[k]) or 'REPLACE' in config[k]:
         sys.exit('Use exact returned Sites project IDs.')
 for k in ('verified_bot_id', 'verified_owner_chat_id'):
     if type(config[k]) is not int or not 0 < config[k] <= 9007199254740991 or config[k] in (100000001, 100000002):

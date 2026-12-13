@@ -44,9 +44,9 @@ def extract_verified(archive, target):
 
 def verify(archive, tmp, cache):
     root = extract_verified(archive, tmp)
-    def run(args, cwd=root):
+    def run(args, cwd=root, data=None):
         print('+ ' + ' '.join(map(str, args)), flush=True)
-        subprocess.run(args, cwd=cwd, check=True)
+        subprocess.run(args, cwd=cwd, check=True, input=data)
     run([sys.executable, 'tools/check-package.py'])
     run([sys.executable, '-m', 'unittest', 'discover', '-s', 'tools/tests', '-v'])
     run(['node', '--test', 'tools/tests/pre-read-timing.test.mjs'])
@@ -54,21 +54,29 @@ def verify(archive, tmp, cache):
     run(['node', 'scripts/build-serverless-bundle.mjs'], root/'sender')
     run(['node', 'tools/demo.mjs'])
     run([sys.executable, 'tools/test-setup.py'])
-    config = dict(sender_project_id='appgprj_fixture_sender', receiver_project_id='appgprj_fixture_receiver',
-                  receiver_origin='https://Receiver.Example.com:443/', verified_bot_id=200000002,
-                  verified_owner_chat_id=200000001, fresh_install_ack=True)
-    (root/'config.local.json').write_text(json.dumps(config))
-    run([sys.executable, 'tools/configure.py', 'config.local.json'])
-    # Deliberately do not configure optional recovery or provision any credentials.
+    cli = [sys.executable, 'tools/install.py']
+    if cache:
+        cli += ['--cache', str(cache)]
+    def check_phase(expected):
+        report = json.loads(subprocess.check_output(cli + ['status'], cwd=root))
+        if report['phase'] != expected or not report['build_verified']:
+            raise ValueError('Stale or incomplete installation build')
+    run(cli + ['bootstrap', 'appgprj_fixture_sender'])
+    check_phase('bootstrap')
+    # Keep the synthetic Sender database across builds, as Sites does across
+    # publications. The configuration handoff is carried only on a private pipe.
+    fixture_db = tmp/'fixture.sqlite'
+    binding = subprocess.check_output(['node', 'tools/tests/fixtures/bootstrap-handoff.mjs', fixture_db], cwd=root)
+    print('PASS: guarded MCP bootstrap, verified owner binding and private handoff', flush=True)
+    run(cli + ['pair', 'appgprj_fixture_receiver', 'https://Receiver.Example.com:443/',
+               '--fresh-install'], data=binding)
+    check_phase('configured')
+    run(['node', '--experimental-vm-modules', '--disable-warning=ExperimentalWarning',
+         'tools/tests/fixtures/paired-install.mjs', fixture_db])
+    # Deliberately do not configure optional external recovery or provision any credentials.
     for component in ('receiver', 'sender'):
-        cwd = root/component
-        args = ['npm', 'ci', '--ignore-scripts', '--no-audit', '--no-fund']
-        if cache:
-            args += ['--cache', str(cache)]
-        run(args, cwd)
-        for command in (['npm', 'run', 'build'], ['npm', 'run', 'validate'], ['npm', 'test']):
-            run(command, cwd)
-    print('PASS: fresh ZIP configuration, both builds, artifact validation and complete suites; no recovery configured.', flush=True)
+        run(['npm', 'test'], root/component)
+    print('PASS: fresh ZIP configuration, both builds, artifact validation and complete suites; no external recovery configured.', flush=True)
 
 if __name__ == '__main__':
     p = argparse.ArgumentParser(description=__doc__)
