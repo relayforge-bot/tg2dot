@@ -52,7 +52,11 @@ def verify(archive, tmp, cache):
     run(['node', '--test', 'tools/tests/pre-read-timing.test.mjs'])
     # Verify the unconfigured source against its published pin before configure rehashes it.
     run(['node', 'scripts/build-serverless-bundle.mjs'], root/'sender')
-    run(['node', 'tools/demo.mjs'])
+    transcript = subprocess.check_output(['node', 'tools/demo.mjs'], cwd=root, text=True)
+    steps = [line for line in transcript.splitlines() if line[:2].isdigit()]
+    if len(steps) != 7 or '\n'.join(steps) not in (root/'README.md').read_text(encoding='utf-8'):
+        raise ValueError('Offline demo output differs from the README transcript')
+    print(transcript, flush=True)
     run([sys.executable, 'tools/test-setup.py'])
     cli = [sys.executable, 'tools/install.py']
     if cache:
