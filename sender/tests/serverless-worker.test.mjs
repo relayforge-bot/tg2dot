@@ -1,12 +1,13 @@
+import {workerOptions} from './helpers/worker.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync,readdirSync} from 'node:fs';
 import {Miniflare} from 'miniflare';
 const token='app123:synthetic_management_secret_only';
-const worker=`import{runMaintenanceTool,maintenanceStatus}from './serverless-maintenance.mjs';export default{async fetch(request,env){const args=await request.json();const options={db:env.DB,userId:'owner-a',token:${JSON.stringify(token)}};return Response.json(args.passive?await maintenanceStatus(options):await runMaintenanceTool(args,options));}};`;
+const worker=`import{runMaintenanceTool,maintenanceStatus}from './lib/serverless-maintenance.mjs';export default{async fetch(request,env){const args=await request.json();const options={db:env.DB,userId:'owner-a',token:${JSON.stringify(token)}};return Response.json(args.passive?await maintenanceStatus(options):await runMaintenanceTool(args,options));}};`;
 test('Worker enforces fixed management endpoint, refuses redirect and stores redacted verification in D1',async()=>{
  const calls=[];let redirect=false;
- const mf=new Miniflare({modulesRoot:'/',modules:[{type:'ESModule',path:'/worker.mjs',contents:worker},{type:'ESModule',path:'/serverless-maintenance.mjs',contents:readFileSync(new URL('../lib/serverless-maintenance.mjs',import.meta.url),'utf8')},{type:'ESModule',path:'/serverless-runtime-bundle.mjs',contents:readFileSync(new URL('../lib/serverless-runtime-bundle.mjs',import.meta.url),'utf8')}],compatibilityDate:'2026-05-15',compatibilityFlags:['nodejs_compat'],d1Databases:['DB'],cf:false,outboundService:async request=>{
+ const mf=new Miniflare({...workerOptions(worker),d1Databases:['DB'],outboundService:async request=>{
   calls.push(request.url);assert.equal(request.url,'https://cloud.telegram.org/app123/manage/run');assert.equal(request.method,'POST');assert.equal(request.headers.get('authorization'),'Bearer '+token);
   const body=await request.json();assert.ok(['endpoints/dotReadOnlyProbe','endpoints/dotTransportProbe'].includes(body.module));assert.deepEqual(Object.keys(body.sources),body.module==='endpoints/dotTransportProbe'?[body.module,'lib/ux-contract']:[body.module]);assert.deepEqual(body.args,{});assert.deepEqual(body.ctx,{});assert.ok(body.sources[body.module].includes('api.getMe()'));assert.ok(!body.sources[body.module].includes(token));
   if(redirect)return new Response(null,{status:302,headers:{location:'https://must-not-receive.example/leak'}});

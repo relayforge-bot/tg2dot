@@ -1,3 +1,4 @@
+import {workerOptions} from './helpers/worker.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
@@ -8,7 +9,7 @@ const receiverUrl = 'https://receiver.example.com/telegram/webhook';
 const worker = `import {runNotificationTool} from './lib/telegram-notifications.mjs';export default{async fetch(request,env){const {name,args}=await request.json();return Response.json(await runNotificationTool(name,args,{db:env.DB,userId:'owner-a',token:${JSON.stringify(token)},secret:${JSON.stringify(secret)},receiverUrl:${JSON.stringify(receiverUrl)}}));}};`;
 test('Worker sends one standalone message to the immutable owner and retains outcome in D1', async () => {
   const methods = [];
-  const mf = new Miniflare({modulesRoot:'/',modules:[{type:'ESModule',path:'/worker.mjs',contents:worker},...['ux-tool-schemas.mjs','telegram-notifications.mjs','telegram.mjs'].map(file=>({type:'ESModule',path:'/lib/'+file,contents:readFileSync(new URL('../lib/'+file,import.meta.url),'utf8')})),{type:'ESModule',path:'/serverless/tgcloud/lib/ux-contract.js',contents:readFileSync(new URL('../serverless/tgcloud/lib/ux-contract.js',import.meta.url),'utf8')}],compatibilityDate:'2026-05-15',compatibilityFlags:['nodejs_compat'],d1Databases:['DB'],cf:false,outboundService:async request=>{
+  const mf = new Miniflare({...workerOptions(worker),d1Databases:['DB'],outboundService:async request=>{
     const method = new URL(request.url).pathname.split('/').at(-1), body = await request.json(); methods.push(method);
     assert.equal(new URL(request.url).hostname, 'api.telegram.org');
     if(method==='getMe')return Response.json({ok:true,result:{id:90001,is_bot:true}});

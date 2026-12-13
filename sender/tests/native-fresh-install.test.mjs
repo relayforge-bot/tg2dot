@@ -1,3 +1,4 @@
+import {bridgeReceiverUrl} from '../lib/telegram-bridge-config.mjs';
 import {UX_SCHEMA} from '../serverless/tgcloud/lib/ux-schema.js';
 const uxStepCount=UX_SCHEMA.length+1;
 import test from 'node:test';
@@ -63,7 +64,7 @@ function fixture(t,{readiness={},badSignature=false,respond,freshDb=false}={}){
   if(url.endsWith('/manage/get'))return envelope({revision,canonical_modules:modules});
   if(url.endsWith('/manage/deploy')){revision=1;modules=structuredClone(body.changed_sources);return envelope({revision,canonical_modules:modules});}
   if(url.endsWith('/manage/webhook/sync')){synced=true;return envelope({in_sync:true});}
-  if(url.endsWith('/manage/webhook'))return envelope({url:synced?'https://cloud.telegram.org/app123/webhook':'https://old.example/webhook',expected:{url:'https://cloud.telegram.org/app123/webhook',allowed_updates:['message','callback_query']},allowed_updates:['message','callback_query'],in_sync:synced});
+  if(url.endsWith('/manage/webhook'))return envelope({url:synced?'https://cloud.telegram.org/app123/webhook':bridgeReceiverUrl,expected:{url:'https://cloud.telegram.org/app123/webhook',allowed_updates:['message','callback_query']},allowed_updates:['message','callback_query'],in_sync:synced});
   assert.ok(url.endsWith('/manage/run'));const op=body.args.operation;
   if(body.module==='endpoints/dotInitialize')return envelope({result:{ok:true,initialized:true,table_count:4}});
   if(body.module==='endpoints/dotSetEnabled')return envelope({result:{ok:true,enabled:true,durable_attempts_preserved:true}});
@@ -130,7 +131,7 @@ test('fresh prepare and activate execute real fixed native schemas and rich-only
 test('fresh deployment cannot bless an unexpected revision even with matching source bytes',async t=>{
  const f=fixture(t,{respond:(url,_i,b,state)=>{if(url.endsWith('/manage/deploy')){state.revision=2;state.modules=b.changed_sources;return envelope({revision:2});}}});await f.call('prepare');assert.equal((await f.call('deploy')).ok,false);assert.equal((await f.call('deploy')).ok,false);assert.equal(f.calls.filter(c=>c.url.endsWith('/manage/deploy')).length,1);
 });
-test('public tools bootstrap an empty Sender DB, bind owner, verify credential, then prepare native',async t=>{
+test('bootstrap binds an empty Sender and the private maintenance route still supports individual preparation',async t=>{
  const {handleMcp}=await import('../lib/probe.mjs');
  const vm=await import('node:vm'),{webcrypto}=await import('node:crypto');const nativeSql=new DatabaseSync(':memory:');t.after(()=>nativeSql.close());
  const nativeDb={get:async(q,p={})=>nativeSql.prepare(q).get(p)??null,all:async(q,p={})=>nativeSql.prepare(q).all(p),run:async(q,p={})=>({rowsAffected:Number(nativeSql.prepare(q).run(p).changes)})};
@@ -142,7 +143,7 @@ test('public tools bootstrap an empty Sender DB, bind owner, verify credential, 
  const challenge='dot-probe fresh_sender_owner_challenge_123456',botToken='0:'+('synthetic'.repeat(5)),now=Math.floor(Date.now()/1000),botCalls=[];
  const botFetcher=async(url,init)=>{const method=url.split('/').at(-1);botCalls.push(method);const result=method==='getMe'?{id:9001,is_bot:true}:method==='getWebhookInfo'?{url:'',pending_update_count:1}:method==='getUpdates'?[{update_id:51,message:{message_id:61,date:now,chat:{id:101,type:'private'},from:{id:101,is_bot:false},text:challenge}}]:null;assert.notEqual(result,null,method);return Response.json({ok:true,result});};
  const env={DB:f.DB,TELEGRAM_BOT_TOKEN:botToken,TELEGRAM_WEBHOOK_SECRET:secret,TGCLOUD_MANAGEMENT_TOKEN:token};
- const call=async(name,args={},user='owner')=>{const r=await handleMcp(new Request('https://sender.example.test/mcp',{method:'POST',headers:{'content-type':'application/json','oai-authenticated-user-id':user},body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name,arguments:args}})}),env,{fetcher:botFetcher,serverless:{fetcher:f.fetcher}});const rpc=await r.json();assert.equal(rpc.error,undefined,JSON.stringify(rpc));return rpc.result.structuredContent;};
+ const call=async(name,args={},user='owner')=>{const r=await handleMcp(new Request('https://sender.example.test/'+(args.operation==='prepare'?'mcp-admin':'mcp'),{method:'POST',headers:{'content-type':'application/json','oai-authenticated-user-id':user},body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name,arguments:args}})}),env,{fetcher:botFetcher,serverless:{fetcher:f.fetcher}});const rpc=await r.json();assert.equal(rpc.error,undefined,JSON.stringify(rpc));return rpc.result.structuredContent;};
  for(const table of ['probe_owner','telegram_binding','telegram_serverless_verification','telegram_serverless_native_migration'])assert.equal(f.sql.prepare('SELECT COUNT(*) AS n FROM '+table).get().n,0);
  assert.equal((await call('bootstrap_sender_owner')).owner_bound,true);
  const inspect=await call('telegram_inspect_test',{challenge,no_other_consumer_confirmed:true});assert.equal(inspect.candidates.length,1);assert.equal(f.sql.prepare('SELECT COUNT(*) n FROM telegram_binding').get().n,0);
@@ -183,9 +184,10 @@ test('unknown delivery toggle cannot be overwritten by opposite toggle or activa
 });
 
 test('activation requires the deployed callback handler and Telegram subscription for approvals', async t => {
- const nativeUrl='https://cloud.telegram.org/app123/webhook';
+ const nativeUrl='https://cloud.telegram.org/app123/webhook';let synced=false;
  const f=fixture(t,{respond:(url)=>{
-   if(url.endsWith('/manage/webhook'))return envelope({url:nativeUrl,expected:{url:nativeUrl},in_sync:true,allowed_updates:['message']});
+   if(url.endsWith('/manage/webhook/sync'))synced=true;
+   if(synced&&url.endsWith('/manage/webhook'))return envelope({url:nativeUrl,expected:{url:nativeUrl},in_sync:true,allowed_updates:['message']});
  }});
  assert.equal((await f.call('prepare')).ok,true);
  assert.equal((await f.call('deploy')).ok,true);
@@ -265,4 +267,58 @@ test('task status is aggregate only and environment drift stops activation befor
  assert.deepEqual(status.tasks,{available:true,in_sync:false,pending:0,running:0,schedules:0});
  assert.ok(!JSON.stringify(status).includes(token));
  assert.equal(f.calls.some(c=>c.url.endsWith('/manage/tasks/sync')),false);
+});
+
+test('explicit verification catches remote drift after activation without deploying, sending or writing',async t=>{
+ let drift='';
+ const f=fixture(t,{respond:(url,init,body)=>{
+  if (drift==='hook'&&url.endsWith('/manage/webhook'))return envelope({url:'https://elsewhere.example',in_sync:false});
+  if (drift==='tasks'&&url.endsWith('/manage/tasks'))return envelope({in_sync:false,queue:{pending:0,running:0},schedules:{}});
+  if (drift==='source'&&url.endsWith('/manage/get'))return envelope({revision:1,canonical_modules:{extra:'invalid'}});
+  if (drift==='receiver'&&url.endsWith('/bridge/serverless/ready'))return new Response(null,{status:401});
+  if (drift==='relay'&&body?.module==='endpoints/dotRelay')return envelope({result:{ok:true,enabled:false,configured:true}});
+ }});
+ assert.equal((await f.call('install')).phase,'active');
+ const start=f.calls.length;
+ const snapshot=()=>f.sql.prepare('SELECT * FROM telegram_serverless_native_migration').get();
+ const active=snapshot();
+ const check=()=>f.call('status',{verifyActive:true});
+ assert.equal((await check()).verified,true);
+ for(drift of ['hook','tasks','source','receiver','relay']){
+  const result=await check();
+  assert.equal(result.verified,false,drift);
+  assert.equal(result.automatic_retry_allowed,false);
+  assert.ok(![token,secret,'https://elsewhere.example','canonical_modules'].some(item=>JSON.stringify(result).includes(item)));
+ }
+ assert.deepEqual(snapshot(),active);
+ for(const {url,body,init} of f.calls.slice(start)){
+  if(init.method==='GET'||url.endsWith('/bridge/serverless/ready'))continue;
+  assert.ok(url.endsWith('/manage/run'));
+  assert.equal(body.args.operation,'status');
+ }
+});
+
+test('a static site or changed webhook stops install before taking over another setup',async t=>{
+ for(const [field,want] of [['static','native_project_not_empty'],['schedules','native_project_not_empty'],['hook','unrelated_webhook_present']]){
+  const f=fixture(t,{respond:(url)=>{
+   if(field==='hook'&&url.endsWith('/manage/webhook'))return envelope({url:'https://other.example/handler'});
+   if(field!=='hook'&&url.endsWith('/manage/get'))return envelope({revision:0,canonical_modules:{},[field]:{foreign:{}}});
+  }});
+  const result=await f.call('install');
+  assert.equal(result.code,want);
+  assert.equal(f.calls.filter(c=>c.init.method!=='GET').length,0);
+  assert.equal(f.sql.prepare('SELECT count(*) n FROM telegram_serverless_native_migration').get().n,0);
+ }
+});
+
+test('a new third-party webhook after deploy must survive a resumed install',async t=>{
+ let changed=false;
+ const f=fixture(t,{respond:url=>changed&&url.endsWith('/manage/webhook')?envelope({url:'https://other.example/handler'}):undefined});
+ assert.equal((await f.call('prepare')).ok,true);
+ assert.equal((await f.call('deploy')).ok,true);
+ changed=true;
+ const result=await f.call('install');
+ assert.equal(result.code,'unrelated_webhook_present');
+ assert.equal(result.phase,'deployed');
+ assert.ok(!f.calls.some(c=>c.url.endsWith('/manage/webhook/sync')||c.body?.args?.operation==='activate_rich_only'));
 });

@@ -1,3 +1,4 @@
+import {freshProjectBlocker,taskSummary,taskBlocker,webhookBlocker} from './native-readiness.mjs';
 /** Fixed, explicitly mutating native migration. Internal reviewed source map only.
  * Never executes model code, follows redirects, exports credentials, drops
  * updates, edits static assets, or accepts arbitrary schema migrations. Explicit drain
@@ -30,7 +31,7 @@ export const nativeMigrationTools=[{
  inputSchema:{type:'object',properties:{operation:{type:'string',enum:OPERATIONS}},required:['operation'],additionalProperties:false},
  annotations:{readOnlyHint:false,destructiveHint:false,idempotentHint:false,openWorldHint:true},
 }];
-// The combined mutation is advertised only on the authenticated admin endpoint.
+// Full operator schema. The standard Sender exposes only the scoped setup subset.
 export const adminNativeMigrationTool={
  ...nativeMigrationTools[0],
  description:'After inspect_runtime and bridge activation, confirm install once to run prepare, deploy and activate in order. It publishes revision 1 and syncs the webhook. Stops on any failure. '+nativeMigrationTools[0].description,
@@ -71,7 +72,7 @@ async function request(url,init,fetcher,limit=1048576,{signal,deadlineAt=Infinit
  });return await Promise.race([read(),deadline]);}
  finally{clearTimeout(timer);signal?.removeEventListener('abort',onAbort);}
 }
-export async function runNativeMigrationTool(args,{db,userId,token,webhookSecret,nativeSources,fetcher=fetch,signal,deadlineAt=Infinity,now=Date.now}){
+export async function runNativeMigrationTool(args,{db,userId,token,webhookSecret,nativeSources,fetcher=fetch,signal,deadlineAt=Infinity,now=Date.now,verifyActive=false,botWebhook}){
  if(!validNativeMigrationArgs(args))return fail('invalid_native_migration_arguments');
  let journal=null,reserved=null;
  const get=(query,...params)=>db.prepare(query).bind(...params).first();
@@ -121,16 +122,17 @@ export async function runNativeMigrationTool(args,{db,userId,token,webhookSecret
   };
   // Telegram CLI 0.3 /manage/tasks. Never sync or change another environment.
   const readTasks=async()=>{
-   const raw=await manage('/tasks');
-   if(typeof raw.in_sync!=='boolean'||!nonnegative(raw.queue?.pending)||!nonnegative(raw.queue?.running)||
-      !object(raw.schedules))reject('native_tasks_unverified');
-   return {available:true,in_sync:raw.in_sync,pending:raw.queue.pending,running:raw.queue.running,
-     schedules:Object.keys(raw.schedules).length};
+   const summary=taskSummary(await manage('/tasks'));
+   if(!summary.available)reject('native_tasks_unverified');
+   return summary;
   };
-  const checkTasks=async(fresh)=>{
-   const tasks=await readTasks();
-   if(!tasks.in_sync)reject('native_tasks_not_in_sync');
-   if(tasks.schedules||fresh&&(tasks.pending||tasks.running))reject('native_tasks_not_empty');
+  const checkTasks=async fresh=>{
+   const blocker=taskBlocker(await readTasks(),fresh);
+   if(blocker)reject(blocker);
+  };
+  const checkBaseWebhook=async()=>{
+   const blocker=webhookBlocker(await manage('/webhook'),bridgeReceiverUrl);
+   if(blocker)reject(blocker);
   };
   const native=async(module,operation,input={})=>{
    const result=(await manage('/run','POST',{module,sources,args:{operation,args:input},ctx})).result;
@@ -169,9 +171,16 @@ export async function runNativeMigrationTool(args,{db,userId,token,webhookSecret
   const checkProject=async()=>{
    const project=await manage('/get');if(!nonnegative(project.revision)||(!Object.hasOwn(project,'canonical_modules')&&project.revision!==0))reject('native_project_invalid');
    const value=project.canonical_modules;
-   const empty=(value===undefined&&project.revision===0)||value===null||(Array.isArray(value)&&value.length===0)||(object(value)&&Object.keys(value).length===0);
+   const empty=!freshProjectBlocker(project);
    const exact=object(value)&&Object.keys(value).length===Object.keys(sources).length&&Object.keys(sources).every(key=>Object.hasOwn(value,key)&&value[key]===sources[key]);
    return {revision:project.revision,empty,exact};
+  };
+  const verifyWebhook=async()=>{
+   const hook=await manage('/webhook');
+   if(typeof hook.expected?.url!=='string'||!hook.expected.url||hook.url!==hook.expected.url||
+      (verifyActive&&botWebhook!==undefined&&hook.url!==botWebhook)||
+      hook.in_sync!==true||!Array.isArray(hook.allowed_updates)||hook.allowed_updates.length!==2||
+      !hook.allowed_updates.includes('message')||!hook.allowed_updates.includes('callback_query'))reject('native_webhook_verification_failed');
   };
   const write=async(phase,code=null,revision=journal?.revision??null)=>{
    if(!reserved)reject('native_migration_journal_invalid');
@@ -192,17 +201,44 @@ export async function runNativeMigrationTool(args,{db,userId,token,webhookSecret
   const nativeSuccess=(value,condition,code)=>{if(!value.ok||!condition)reject(value.code==='bot_identity_changed'?'native_bot_identity_mismatch':code);};
   if(args.operation==='status'){
    const out={ok:true,...info(),source_matches:!journal||journal.source_hash===sourceHash};
+   if(verifyActive){
+    out.verified=false;
+    if(!out.source_matches||journal?.phase!=='active'||journal.revision!==1||journal.result_code!==null){
+     return {...out,native_status_available:false,code:'native_activation_review_required'};
+    }
+    // The journal is only a checkpoint. Verify live state with read-only calls,
+    // without re-running activation, syncing the webhook or sending a message.
+    try{
+     const project=await checkProject();
+     out.source_matches=project.exact&&project.revision===journal.revision;
+     if(!out.source_matches)reject('native_deployed_source_mismatch');
+     await verifyWebhook();
+     out.webhook_verified=true;
+     await ready();
+     out.receiver_verified=true;
+    }catch(error){return {...out,native_status_available:false,code:error instanceof SafeError?error.code:'native_verification_failed'};}
+   }
    if(!out.source_matches)return {...out,native_status_available:false};
    try{out.tasks=await readTasks();}catch{out.tasks={available:false};}
    try{const value=await native('endpoints/dotIngress','status');if(value.ok&&['total_count','pending_count','accepted_count','rejected_count'].every(key=>nonnegative(value[key])))out.ingress={ok:true,...Object.fromEntries(['total_count','pending_count','accepted_count','rejected_count'].map(key=>[key,value[key]]))};else out.ingress=fail('native_ingress_status_unavailable');}catch{out.ingress=fail('native_ingress_status_unavailable');}
    try{const value=await native('endpoints/dotRelay','status');out.relay=value.ok&&typeof value.configured==='boolean'&&typeof value.enabled==='boolean'?{ok:true,configured:value.configured,enabled:value.enabled}:fail('native_relay_status_unavailable');}catch{out.relay=fail('native_relay_status_unavailable');}
+   if(verifyActive){
+    const latest=await readJournal();
+    const unchanged=latest?.user_id===userId&&latest.phase==='active'&&latest.updated_at===journal.updated_at&&
+      latest.source_hash===sourceHash&&latest.result_code===null&&latest.revision===journal.revision;
+    out.verified=unchanged&&out.tasks.in_sync===true&&out.tasks.schedules===0&&out.ingress.ok&&
+      out.relay.ok&&out.relay.configured&&out.relay.enabled;
+    if(!out.verified)out.code=!unchanged?'native_migration_state_changed':
+      !out.tasks.available?'native_tasks_unverified':!out.tasks.in_sync||out.tasks.schedules?'native_tasks_not_in_sync':
+      !out.ingress.ok?'native_ingress_status_unavailable':'native_relay_status_unavailable';
+   }
    return {...out,native_status_available:out.ingress.ok&&out.relay.ok};
   }
   if(args.operation==='prepare'){
    if(journal?.phase==='prepared')return {ok:true,...info(),replayed:true};
    if(journal)reject(journal.phase==='uncertain'?'native_migration_in_progress':'native_migration_phase_invalid');
    const emptyProject=await checkProject();if(emptyProject.revision!==0||!emptyProject.empty)reject('native_project_not_empty');
-   await checkTasks(true);
+   await checkTasks(true);await checkBaseWebhook();
    const receiver=await ready();await reserve('uncertain','native_prepare_pending');
    const runtime=await ensureServerlessRuntime({db,userId,bound:binding,token,fetcher});if(!runtime.ok)reject('native_runtime_initialization_uncertain');
    const ingress=await native('endpoints/dotIngress','initialize',{accept_after:receiver.acceptAfter});nativeSuccess(ingress,ingress.initialized===true&&ingress.table_count===2,'native_ingress_initialization_rejected');
@@ -230,7 +266,7 @@ export async function runNativeMigrationTool(args,{db,userId,token,webhookSecret
    }
    if(reconciling)reject('native_deploy_outcome_unresolved');
    if(journal.phase!=='prepared'||project.revision!==0||!project.empty)reject('native_project_not_empty');
-   await checkTasks(true);
+   await checkTasks(true);await checkBaseWebhook();
    await ready();await reserve('deploying','native_deploy_pending');
    await manage('/deploy','POST',{expected_revision:0,manifest:Object.keys(sources),changed_sources:sources});
    const after=await checkProject();if(!after.exact||after.revision!==1)reject('native_deploy_verification_failed');
@@ -242,14 +278,13 @@ export async function runNativeMigrationTool(args,{db,userId,token,webhookSecret
    const project=await checkProject();if(!project.exact||project.revision!==journal.revision||project.revision!==1)reject('native_deployed_source_mismatch');
    await checkTasks(journal.phase!=='active');
    if(!reconciling&&journal.phase!=='active'){
-    await ready();await reserve('uncertain','native_activation_pending');
+    await checkBaseWebhook();await ready();await reserve('uncertain','native_activation_pending');
     const state=await ux('status');if(!state.prepared)reject('native_ux_preparation_invalid');await uxReady(state);
     const activated=await ux('activate_rich_only');if(!activated.enabled)reject('native_ux_activation_invalid');await delivery('status');
     const local=await run('UPDATE telegram_ux_feature_state SET enabled=1 WHERE singleton=1 AND user_id=? AND topic_activation_at IS NULL',userId);if(Number(local.meta?.changes)!==1||checkLocal(await localUx())?.enabled!==1)reject('native_sender_ux_activation_invalid');
-    await manage('/webhook/sync','POST',{});
+    await checkBaseWebhook();await manage('/webhook/sync','POST',{});
    }
-   const webhook=await manage('/webhook');
-   if(typeof webhook.expected?.url!=='string'||!webhook.expected.url||webhook.url!==webhook.expected.url||webhook.in_sync!==true||!Array.isArray(webhook.allowed_updates)||!((webhook.allowed_updates.length===2&&webhook.allowed_updates.includes('message')&&webhook.allowed_updates.includes('callback_query'))))reject('native_webhook_verification_failed');
+   await verifyWebhook();
    const relay=await native('endpoints/dotRelay','status');nativeSuccess(relay,relay.configured===true&&relay.enabled===true,'native_relay_activation_rejected');
    if(journal.phase==='active')return {ok:true,...info(),replayed:true};
    if(!reserved)await reserve(journal.phase,journal.result_code);await write('active');return {ok:true,...info(),...(reconciling?{reconciled:true}:{})};

@@ -49,23 +49,27 @@ test('resume projects the first incomplete or uncertain phase deterministically'
   assert.deepEqual(await status(),{phase:'sender_owner',next_action:'bootstrap_sender_owner',blockers:[]});
   await handleMcp(call('bootstrap_sender_owner'),f);
   assert.equal((await status()).next_action,'configure_telegram_bot_token');
-  f.TELEGRAM_BOT_TOKEN='synthetic';
-  assert.equal((await status()).next_action,'telegram_inspect_test');
+  f.TELEGRAM_BOT_TOKEN='0:'+'synthetic'.repeat(5);
+  assert.equal((await status()).next_action,'telegram_health');
   const now=Math.floor(Date.now()/1000);
   f.sql.prepare('INSERT INTO telegram_candidates VALUES(?,?,?,?,?,?,?,?,?,?,?)').run('11:14','owner-a',11,12,12,13,14,'hash',now,now,'{}');
-  assert.deepEqual(await status(),{phase:'telegram_binding',next_action:'telegram_bind_test_chat',blockers:['chat_ownership_confirmation_required']});
+  assert.deepEqual(await status(),{phase:'telegram_binding',next_action:'telegram_pair_owner',blockers:['chat_ownership_confirmation_required']});
   const snapshot={owner_bound:true,token_configured:true,telegram_owner_verified:true,telegram_bridge_receiver_configured:true,telegram_bridge_secret_configured:true};
+  snapshot.serverless_management_configured=true;
+  snapshot.serverless_management_verified=true;
   for(const [state,action] of [['receiver_status_unavailable','receiver_status'],['subscription_missing','subscribe_telegram_message'],['not_armed','arm_receiver'],['ready','telegram_activate_bridge']]){
     assert.equal(installState(snapshot,state,false).next_action,action);
   }
   snapshot.telegram_bridge_active=true;
+  snapshot.serverless_management_configured=false;
+  snapshot.serverless_management_verified=false;
   assert.equal(installState(snapshot).next_action,'configure_management_token');
   snapshot.serverless_management_configured=true;
   assert.equal(installState(snapshot).next_action,'telegram_serverless_maintenance.inspect_runtime');
   snapshot.serverless_management_verified=true;
-  for(const [phase,op] of [['not_started','install'],['prepared','deploy'],['deployed','activate'],['uncertain','status'],['deploying','status'],['paused','status']]){
+  for(const [phase,op] of [['not_started','install'],['prepared','install'],['deployed','install'],['uncertain','status'],['deploying','status']]){
     snapshot.serverless_native_phase=phase;
-    assert.equal(installState(snapshot).next_action,'telegram_serverless_native_migration.'+op);
+    assert.equal(installState(snapshot,null,false,phase==='uncertain'?'native_prepare_uncertain':null).next_action,'telegram_serverless_native_migration.'+op);
   }
   snapshot.serverless_native_phase='active';
   assert.deepEqual(installState(snapshot),{phase:'active',next_action:null,blockers:[]});

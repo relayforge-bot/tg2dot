@@ -1,3 +1,4 @@
+import {freshProjectBlocker,taskSummary,taskBlocker,webhookBlocker} from './native-readiness.mjs';
 /** Fixed management adapter for the existing owner-private Sender Site.
  * Uses the hosted TGCLOUD_MANAGEMENT_TOKEN only inside this fixed adapter.
  * The token has broad upstream powers; this allowlist does NOT narrow its scope.
@@ -6,7 +7,7 @@ import { createHash } from 'node:crypto';
 import {preflightSources,reservationDiagnosticSources,transportProbeSources} from './serverless-runtime-bundle.mjs';
 export const maintenanceTools=[{
   name:'telegram_serverless_maintenance',
-  description:'Read-only Telegram Serverless maintenance for the existing verified owner. status reads sanitized project/webhook metadata. inspect_runtime executes one bundled read-only capability/getMe probe, checks the existing bot binding, and caches only its redacted diagnostic outcome locally. No supplied code, SQL, module, URL, token, app identity or destination is accepted. Does not deploy, migrate, change webhook, send Telegram messages or create access.',
+  description:'Read-only Telegram Serverless maintenance for the existing verified owner. For initial setup call status before opening Receiver to verify an empty project, its webhook and task queue. Require fresh_install_ready=true. Then verify the bot with inspect_runtime. inspect_runtime executes one bundled read-only capability/getMe probe, checks the existing bot binding, and caches only its redacted diagnostic outcome locally. No supplied code, SQL, module, URL, token, app identity or destination is accepted. Does not deploy, migrate, change webhook, send Telegram messages or create access.',
   inputSchema:{type:'object',properties:{operation:{type:'string',enum:['status','inspect_runtime']}},required:['operation'],additionalProperties:false},
   annotations:{readOnlyHint:true,destructiveHint:false,idempotentHint:true,openWorldHint:true},
 },{
@@ -27,8 +28,12 @@ const object=value=>value!==null && typeof value==='object' && !Array.isArray(va
 const safeNumber=value=>Number.isSafeInteger(value) && value>=0;
 const bool=value=>typeof value==='boolean'?value:null;
 const digest=token=>createHash('sha256').update(token).digest('hex');
+const matchManagementToken=token=>typeof token==='string'&&token===token.trim()&&token.match(/^(app[0-9]{1,20}):[A-Za-z0-9_-]{1,256}$/);
 export async function maintenanceStatus({db,userId,token}){
   const base={serverless_management_supported:true,serverless_management_configured:typeof token==='string'&&token.length>0,serverless_management_verified:false,serverless_management_verification_state:'not_checked',serverless_management_last_checked_at:null,serverless_management_status_code:null,serverless_management_contacted:false};
+  if(base.serverless_management_configured&&!matchManagementToken(token)){
+    return {...base,serverless_management_status_code:'serverless_management_secret_missing_or_invalid'};
+  }
   try{
     const bound=await db.prepare('SELECT bot_id FROM telegram_binding WHERE singleton=1 AND user_id=?').bind(userId).first();
     const row=await db.prepare('SELECT * FROM telegram_serverless_verification WHERE singleton=1 AND user_id=?').bind(userId).first();
@@ -85,14 +90,14 @@ export async function runTransportProbe(args,context){
   if(!validReservationDiagnosticArgs(args))return fail('invalid_transport_probe_arguments');
   return performMaintenance({operation:'transport_probe'},context);
 }
-async function performMaintenance(args,{db,userId,token,fetcher=fetch}){
+async function performMaintenance(args,{db,userId,token,fetcher=fetch,freshReceiver}){
   let record=null;
   try{
     const owner=await db.prepare('SELECT user_id FROM probe_owner WHERE singleton=1').first();
     if(!userId||owner?.user_id!==userId)return fail('site_owner_not_bound');
     const bound=await db.prepare('SELECT bot_id FROM telegram_binding WHERE singleton=1 AND user_id=?').bind(userId).first();
     if(!safeNumber(bound?.bot_id)||bound.bot_id<=0)return fail('telegram_bot_not_bound');
-    const match=typeof token==='string'&&token===token.trim()&&token.match(/^(app[0-9]{1,20}):[A-Za-z0-9_-]{1,256}$/);
+    const match=matchManagementToken(token);
     if(!match)return fail('serverless_management_secret_missing_or_invalid');
     if(args.operation==='inspect_runtime')record=async value=>{
       try{await db.prepare('INSERT INTO telegram_serverless_verification (singleton,user_id,secret_hash,bot_id,state,result_code,checked_at) VALUES (1,?,?,?,?,?,?) ON CONFLICT(singleton) DO UPDATE SET user_id=excluded.user_id,secret_hash=excluded.secret_hash,bot_id=excluded.bot_id,state=excluded.state,result_code=excluded.result_code,checked_at=excluded.checked_at').bind(userId,digest(token),bound.bot_id,value.ok?'verified':'failed',value.code??null,new Date().toISOString()).run();return {...value,verification_cached:true};}
@@ -137,7 +142,16 @@ async function performMaintenance(args,{db,userId,token,fetcher=fetch}){
       const modules=project.canonical_modules==null||(Array.isArray(project.canonical_modules)&&project.canonical_modules.length===0)?{}:project.canonical_modules;
       if((project.revision!=null&&!safeNumber(project.revision))||!object(modules)||Object.values(modules).some(x=>typeof x!=='string'))return {...fail('serverless_response_invalid'),diagnostic:{response_stage:'project',revision_type:shape(project.revision),modules_type:shape(project.canonical_modules),modules_array_empty:Array.isArray(project.canonical_modules)?project.canonical_modules.length===0:null}};
       const webhook=await request('/webhook');
-      return {ok:true,operation:'status',project_access_verified:true,bot_identity_verified:false,
+      let fresh={};
+      if(freshReceiver){
+        const blocker=freshProjectBlocker(project)||webhookBlocker(webhook,freshReceiver,true);
+        if(blocker)return fail(blocker);
+        const tasks=taskSummary(await request('/tasks'));
+        const taskError=taskBlocker(tasks,true);
+        if(taskError)return fail(taskError);
+        fresh={fresh_install_ready:true,tasks};
+      }
+      return {ok:true,operation:'status',project_access_verified:true,bot_identity_verified:false,...fresh,
         revision:project.revision??null,module_count:Object.keys(modules).length,
         webhook_in_sync:bool(webhook.in_sync),webhook_configured:typeof webhook.url==='string'?webhook.url.length>0:null,expected_webhook_configured:typeof webhook.expected?.url==='string'?webhook.expected.url.length>0:null,pending_update_count:safeNumber(webhook.pending_update_count)?webhook.pending_update_count:null,
         serverless_mutations_performed:false};

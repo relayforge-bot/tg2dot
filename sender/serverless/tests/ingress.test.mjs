@@ -280,3 +280,18 @@ test('first durable legacy admission marks queued once, before relay, even on lo
     reaction: [{ type: 'emoji', emoji: '⚡' }], is_big: false }]);
   assert.equal(f.deliveries.length, 2);
 });
+
+test('a late pairing command cannot become a new question or consume the help interval',async t=>{
+ const f=await fixture(t);
+ await invoke(f,'initialize');
+ for(const [idx,text] of ['/start tg2dot_'+'a'.repeat(48),'dot-probe '+'b'.repeat(36)].entries()){
+  const result=await intake(f,update(idx+1,{text}));
+  assert.equal(result.ignored,true);
+  assert.equal(result.queued,false);
+ }
+ assert.equal(count(f),0);
+ assert.equal(f.deliveries.length,0);
+ assert.equal(f.sql.prepare('SELECT last_seen_command_date FROM dot_bridge_ingress_control').get().last_seen_command_date,0);
+ await intake(f,update(4,{text:'Как работает /start tg2dot_'+'a'.repeat(48)+'?'}));
+ assert.equal(count(f),1);
+});

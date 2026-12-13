@@ -10,7 +10,7 @@ import {continueDelivery} from './delivery-continuation.js';
 import { SCHEMA, INBOX_SCHEMA, INGRESS_CONTROL_SCHEMA } from './schema-init.js';
 export { INBOX_SCHEMA, INGRESS_CONTROL_SCHEMA } from './schema-init.js';
 import { readUxConfig, admitRoute, applyTopicService } from './ux-topics.js';
-import { canonicalJson, relayIdentity, relayPayloadSha256 } from './ux-contract.js';
+import { canonicalJson, relayIdentity, relayPayloadSha256, isPairingCommand } from './ux-contract.js';
 
 // Reserve 256 bytes inside the Receiver 65,536-byte limit for its fixed relay envelope.
 
@@ -125,6 +125,7 @@ export function createIngressHandler({ db, api, relay, drainPending, armRecovery
       const uxConfig = await readUxConfig(db, config, { includeDisabled: true });
       ux = uxConfig?.enabled === 1 ? uxConfig : null;
       if (!validateUpdate(message, ctx, config, true)) return fail('unsupported_owner_update');
+      if (isPairingCommand(message.text)) return { ok: true, ignored: true, queued: false, automatic_retry_allowed: false };
       const payload = JSON.stringify(ctx.update);
       // First bound string storage, then independently enforce the UTF-8 limit.
       const bytes = payload.length<=65280 ? utf8(payload) : null;

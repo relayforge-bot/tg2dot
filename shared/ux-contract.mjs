@@ -189,3 +189,10 @@ export function returnedReplyTargetMatches(message, targetId, chatId, route) {
     return true;
   } catch { return false; }
 }
+
+// getUpdates intentionally leaves the owner's pairing message unacknowledged.
+// A webhook may receive it at the exact cutoff, or an owner may tap Start again.
+// This discriminator is only a filter. Ownership is verified separately on Sender.
+export const pairingChallengePattern = '^(?:/start tg2dot_[A-Za-z0-9_-]{48}|dot-probe [A-Za-z0-9_-]{24,80})$';
+const pairingPattern = new RegExp(pairingChallengePattern);
+export const isPairingCommand = text => typeof text==='string' && pairingPattern.test(text);

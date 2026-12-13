@@ -1,35 +1,47 @@
 // Server-rendered, owner-only view. Never interpolate identifiers or upstream text.
 import {createHash} from 'node:crypto';
 
+import {onboarding} from '../lib/install-state.mjs';
+
 const stages = [
   ['sender_owner', 'Владелец Sender'],
   ['telegram_binding', 'Бот и личный чат'],
-  ['configure', 'Связь двух Sites'],
-  ['receiver', 'События в dot'],
-  ['bridge', 'Активация моста'],
+  ['configure', 'Настройка доступа'],
+  ['receiver', 'Связь с dot'],
+  ['bridge', 'Приём сообщений'],
   ['native', 'Telegram Serverless'],
-  ['active', 'Первый обмен'],
 ];
 const actions = new Map(Object.entries({
-  bootstrap_sender_owner: ['Закрепите владельца', 'Попросите dot закрепить за этим Sender ваш аккаунт Sites. При первой установке оба проекта должны оставаться приватными.'],
-  configure_telegram_bot_token: ['Подключите своего бота', 'Возьмите токен у BotFather. Откройте настройки приватного Sender и введите токен в защищённое поле.'],
-  telegram_inspect_test: ['Напишите своему боту', 'Дождитесь одноразовой фразы от dot. Отправьте её боту в личном чате, затем вернитесь в исходный разговор.'],
-  telegram_bind_test_chat: ['Подтвердите чат', 'Подтвердите в исходном разговоре с dot, что именно вы отправили одноразовую фразу. Сверьте бота и чат перед привязкой.'],
-  configure_fresh_install: ['Соберите пару Sites', 'Попросите dot закончить настройку по проверенным данным бота. Владелец Sender уже закреплён.'],
-  configure_shared_secret: ['Свяжите Sender и Receiver', 'Задайте общий ключ в защищённых настройках обоих проектов. Сначала закрепите владельца Receiver, затем отдельно подтвердите открытие входа для подписанных событий.'],
-  subscribe_telegram_message: ['Подключите события', 'Попросите dot проверить подписку telegram.message в нужном разговоре. Оставьте одну действующую подписку.'],
-  arm_receiver: ['Активируйте приём', 'Попросите dot вызвать arm_receiver после проверки подписки. Receiver будет принимать новые сообщения с момента активации.'],
-  receiver_status: ['Проверьте Receiver', 'Попросите dot проверить состояние Receiver, доступность подписки и общий ключ. Сохраните исходную привязку.'],
-  telegram_activate_bridge: ['Включите мост', 'Подтвердите активацию после проверки бота и Receiver. Sender проверит подпись и адрес назначения.'],
-  configure_management_token: ['Проверьте права доступа', 'Токен управления Telegram Serverless даёт широкие права на проект. Проверьте, что проект пуст, и отдельно согласуйте доступ с dot.'],
-  'telegram_serverless_maintenance.inspect_runtime': ['Сверьте проект', 'Попросите dot проверить среду Telegram Serverless и убедиться, что проект принадлежит вашему боту.'],
-  'telegram_serverless_native_migration.install': ['Подтвердите установку', 'Операция install подготовит таблицы, опубликует проверенный код и подключит webhook. Проверьте, что проект новый.'],
-  'telegram_serverless_native_migration.deploy': ['Подтвердите публикацию', 'Подготовка завершена. Сверьте журнал с dot перед публикацией проверенного кода.'],
-  'telegram_serverless_native_migration.activate': ['Подключите webhook', 'Код уже опубликован. Попросите dot сверить версию и включить приём сообщений.'],
-  'telegram_serverless_native_migration.status': ['Сверьте журнал', 'Попросите dot проверить состояние Telegram Serverless. До сверки сохраните текущую версию и настройки.'],
+  bootstrap_sender_owner: ['Подключаем Sender', 'dot закрепляет за вами приватный проект. Только вы сможете отвечать через этого бота.'],
+  configure_telegram_bot_token: ['Добавьте ключ бота', 'В BotFather выберите своего бота и скопируйте его API Token. Откройте приватный Sender в Sites и сохраните ключ в защищённых настройках.'],
+  telegram_health: ['Проверяем бота', 'dot сверит имя бота и пришлёт личную ссылку в исходный разговор. Откройте её и нажмите «Старт» в Telegram. Ссылка действует 15 минут.'],
+  telegram_pair_owner: ['Подтвердите чат', 'В исходном разговоре с dot подтвердите, что нажали «Старт» со своего аккаунта и бот не подключён к другому приложению. Достаточно одного подтверждения.'],
+  configure_fresh_install: ['Чат привязан', 'dot собирает два компонента моста. Они будут работать с вашим личным чатом и этим разговором.'],
+  configure_shared_secret: ['Связываем компоненты', 'dot проверяет общий ключ в защищённых настройках Sender и Receiver. Копировать его вручную не нужно.'],
+  subscribe_telegram_message: ['Подключаем события', 'dot проверяет подписку для этого разговора. Ваше первое обычное сообщение придёт сюда.'],
+  arm_receiver: ['Подключаем сообщения', 'dot проверит подписку и включит приём новых сообщений. Переписка до этого момента останется в Telegram.'],
+  receiver_status: ['Проверяем Receiver', 'dot сверяет состояние приёма и подписки. Если потребуется ваше решение, оно появится в исходном разговоре.'],
+  telegram_activate_bridge: ['Подключите бота', 'Проверьте запрос на включение моста в карточке ChatGPT. Telegram начнёт передавать новые сообщения на подписанный вход Receiver.'],
+  configure_management_token: ['Ключ Serverless', 'Этот ключ разрешает менять настройки проекта и публиковать код. После отдельного согласия откройте в BotFather своего бота → Serverless → CLI Access → Access token. Сохраните его в приватном Sender.'],
+  'telegram_serverless_maintenance.inspect_runtime': ['Проверяем Serverless', 'dot сверяет бота и проект Telegram через уже подключённый Sender. Дополнительное подключение не требуется.'],
+  'telegram_serverless_native_migration.install': ['Подтвердите установку', 'В карточке ChatGPT проверьте установку в пустой проект Telegram. Она подготовит таблицы, опубликует код и переключит приём сообщений.'],
+  'telegram_serverless_native_migration.status': ['Проверяем состояние', 'Предыдущая операция могла завершиться. dot проверит журнал в этом же Sender до любых дальнейших изменений.'],
+  review_existing_installation: ['Установка сохранена', 'Есть расхождение в настройках. dot проверит текущий проект и журнал. Сохраните бота, ключи и подписку.'],
 }));
-const active = ['Проверьте обмен', 'Отправьте обычный вопрос боту и дождитесь ответа в той же теме. Команда /help работает локально и сама по себе не подтверждает доставку в dot.'];
-const unavailable = ['Статус пока недоступен', 'Обновите страницу. Если проблема останется, попросите dot проверить Sender и его базу D1.'];
+const active = ['Можно писать боту', 'Установка завершена. Пишите боту как обычно. После первого ответа здесь появится время от вопроса до ответа в Telegram.'];
+const unavailable = ['Статус пока недоступен', 'Обновите страницу. Если проблема останется, dot сможет проверить Sender и его базу.'];
+
+function credentials(guide){
+  if(!guide?.secret_name)return '';
+  const arrow='<svg width="13" height="13" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 13 13 3M4 3H13V12" fill="none" stroke="currentColor" stroke-width="1.8"/></svg>';
+  const key=guide.secret_name==='TELEGRAM_BOT_TOKEN'?'TELEGRAM_BOT_TOKEN':'TGCLOUD_MANAGEMENT_TOKEN';
+  const both=guide.secret_names.length===2;
+  const fields=both ? '<span>API Token</span><code>TELEGRAM_BOT_TOKEN</code>'+
+    '<span>Serverless → CLI Access → Access token</span><code>TGCLOUD_MANAGEMENT_TOKEN</code>' : '<code>'+key+'</code>';
+  return '<div class="keys"><strong>Settings → Secrets</strong>'+fields+
+    '<nav><a href="https://t.me/BotFather" rel="noreferrer noopener" target="_blank">BotFather '+arrow+'</a>'+
+    '<a href="https://chatgpt.com/sites" rel="noreferrer noopener" target="_blank">Открыть Sites '+arrow+'</a></nav></div>';
+}
 
 const css = `
 :root{color-scheme:dark;--mint:#74f3ce;--ink:#f3f8ff;--dim:#b3c8df;--rule:#28405a}
@@ -39,15 +51,16 @@ main{width:min(92%,960px);margin:auto;padding:clamp(18px,5vw,64px) 0}
 header,nav,.branding,footer{display:flex;align-items:center;gap:14px;flex-wrap:wrap}
 header,footer{justify-content:space-between}
 .branding{font:bold 28px/1 system-ui;letter-spacing:-1.5px;gap:9px}
-small,.eyebrow{font:600 12px/1.6 ui-monospace,monospace;letter-spacing:.1em;text-transform:uppercase;color:var(--mint)}
+small,.eyebrow{font:600 14px/1.6 ui-monospace,monospace;letter-spacing:.04em;text-transform:uppercase;color:var(--mint)}
 header small{color:var(--dim);letter-spacing:.04em}
-section{display:grid;grid-template-columns:1fr 310px;border:1px solid var(--rule);border-radius:26px;overflow:hidden;margin:32px 0 22px;background:#0b1d34}
-article{padding:clamp(24px,4vw,52px);background:radial-gradient(ellipse at 0 0,#113552,transparent 75%)}
+section{display:grid;grid-template-columns:minmax(0,1fr) 302px;border:1px solid var(--rule);border-radius:26px;overflow:hidden;margin:32px 0 22px;background:#0b1d34}
+article{min-width:0;overflow-wrap:anywhere;padding:clamp(24px,4vw,52px);background:radial-gradient(ellipse at 0 0,#113552,transparent 75%)}
 h1{font-size:clamp(30px,4.3vw,51px);line-height:1.07;letter-spacing:-.04em;margin:20px 0}
 p{color:var(--dim);margin:12px 0 24px}
+[role=alert]{border-left:3px solid #ffba73;padding:6px 0 6px 14px;color:#ffe2c4;font-weight:550;margin-bottom:16px}
 ol{list-style:none;margin:0;padding:32px;background:#0a192d;display:grid;align-content:center;gap:15px}
 li{display:flex;gap:14px;align-items:center;color:var(--dim);font-size:15px}
-li b{display:grid;place-items:center;border-radius:50%;border:1px solid var(--rule);width:28px;height:28px;font-size:13px}
+li b{flex:none;display:grid;place-items:center;border-radius:50%;border:1px solid var(--rule);width:28px;height:28px;font-size:13px}
 li.done b{color:var(--mint);background:#103433;border-color:#215352}
 li[aria-current]{font-weight:650;color:var(--mint)}
 li[aria-current] b,.refresh{background:var(--mint);color:#06242b}
@@ -60,9 +73,13 @@ code{color:var(--ink);overflow-wrap:anywhere}
 footer p{margin:0;max-width:680px}
 dl{display:flex;gap:16px 24px;flex-wrap:wrap;margin:18px 0 26px}
 dt{color:var(--dim);font-size:13px}
+.keys{display:grid;gap:8px;background:#091a2e;border:1px solid #2d5266;padding:16px 18px;border-radius:14px;margin:16px 0 24px}
+.keys span{font-size:14px;color:var(--dim)}
+.keys code{font-size:16px;font-weight:700;color:var(--mint);user-select:all}
+.keys nav{margin-top:5px;gap:20px;font-size:15px}
 dd{margin:4px 0 0;font-size:22px;line-height:1.2;font-weight:700;color:var(--mint)}
 .metric-note{font-size:14px}
-@media(max-width:730px){section{grid-template-columns:minmax(0,1fr);margin-top:22px}ol{padding:24px;gap:12px}nav{font-size:15px}header small{font-size:10px}}
+@media(max-width:730px){section{grid-template-columns:minmax(0,1fr);margin-top:22px}ol{padding:24px;gap:12px}nav{font-size:15px}.keys code{font-size:clamp(13px,4.2vw,16px)}header small{font-size:13px}}
 `;
 export const homePolicy = "default-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'; style-src 'sha256-" +
   createHash('sha256').update(css).digest('base64') + "'";
@@ -86,13 +103,25 @@ function confirmedExchange(summary) {
 
 export function renderHome(snapshot) {
   const state = snapshot?.install_state;
-  const index = stages.findIndex(([name]) => name === state?.phase);
-  const metrics = state?.phase === 'active' ? confirmedExchange(snapshot.reply_latency) : null;
-  const [heading,copy] = metrics ? ['Обмен подтверждён','Telegram принял ответ от бота. Здесь показаны до 50 последних отправок в ответ на ваши сообщения.']
-    : index < 0 ? unavailable : state.phase === 'active' ? active : actions.get(state.next_action) || unavailable;
-  const eyebrow = metrics ? 'Мост подключён' : index < 0 ? 'Проверка подключения' : 'Шаг ' + (index + 1) + ' из ' + stages.length;
+  const complete = state?.phase==='active';
+  const index = complete ? stages.length : stages.findIndex(([name]) => name === state?.phase);
+  const metrics = complete ? confirmedExchange(snapshot.reply_latency) : null;
+  const guide = state ? onboarding(snapshot) : null;
+  const [heading,copy] = metrics ? ['Обмен подтверждён','Telegram принял ответ от бота. Здесь показаны до 50 последних ответов на ваши сообщения.']
+    : guide?.secret_names?.length===2 ? ['Добавьте ключи','В BotFather выберите бота. Оба ключа можно сохранить за один раз. Второй даёт dot право публиковать код и менять настройки Serverless. Подтвердите этот доступ отдельно в разговоре с dot.']
+    : index < 0 ? unavailable : complete ? active : actions.get(state.next_action) || unavailable;
+  const badge = {owner:'Ваш шаг',dot:'Выполняет dot',platform:'Подтверждение',review:'Проверка'}[guide?.actor];
+  const eyebrow = complete ? 'Мост подключён' : index < 0 ? 'Проверка подключения' : badge + ' · ' + (index + 1) + ' из ' + stages.length;
+  const problem=state?.blockers?.[0];
+  const alerts=new Map([
+    ['serverless_bot_identity_mismatch','Ключ управления относится к другому боту. Проверьте выбранного бота в BotFather.'],
+    ['serverless_access_rejected','Telegram отклонил ключ управления. Проверьте Access token для этого бота.'],
+    ['serverless_management_secret_missing_or_invalid','Проверьте ключ управления. В этом поле нужен Access token из раздела Serverless.'],
+    ['token_format_invalid','Проверьте ключ бота. В этом поле нужен API Token из BotFather.'],
+  ]);
+  const warning=alerts.has(problem)?'<p role="alert">'+alerts.get(problem)+'</p>':'';
   const rows = stages.map(([,label],i) => {
-    const done = metrics || i < index;
+    const done = i < index;
     const attr = done ? ' class="done"' : i === index ? ' aria-current="step"' : '';
     return '<li' + attr + '><b>' + (done ? '✓' : i + 1) + '</b>' + label + '</li>';
   }).join('');
@@ -102,9 +131,9 @@ export function renderHome(snapshot) {
 <body><main><header>
 <div class="branding"><svg width="42" height="38" viewBox="0 0 42 38" aria-hidden="true"><path fill="#9adcff" d="M1 17L37 2 30 32 19 24 13 30 12 22 30 9 10 20Z"/><circle cx="35" cy="29" r="6" stroke="#0b2033" stroke-width="3" fill="#74f3ce"/></svg>tg2dot</div>
 <small>Приватный Sender</small></header>
-<section><article><span class="eyebrow">${eyebrow}</span><h1>${heading}</h1><p>${copy}</p>${metrics || ''}
+<section><article><span class="eyebrow">${eyebrow}</span><h1>${heading}</h1>${warning}<p>${copy}</p>${credentials(guide)}${metrics || ''}
 <nav><a class="refresh" href="/">Обновить</a><a href="/api/status">Статус в JSON</a></nav></article>
 <ol aria-label="Этапы установки">${rows}</ol></section>
-<footer><p>Вводите <code>TELEGRAM_BOT_TOKEN</code> только в защищённых настройках Sites → Settings. Храните ключи вне переписки и файлов проекта.</p></footer>
+<footer><p>${!snapshot?'Секрет TELEGRAM_BOT_TOKEN хранится в Sites → Settings. ':''}Ключи остаются в защищённых настройках. Никогда не присылайте их в чат.</p></footer>
 </main></body></html>`;
 }

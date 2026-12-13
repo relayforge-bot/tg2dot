@@ -43,11 +43,11 @@ test('native migration is distinct mutating metadata, owner guarded and rejects 
  const f=fixture(t);
  assert.equal((await handleMcp(request('telegram_serverless_native_migration',{operation:'status'},null),{DB:f.DB,TGCLOUD_MANAGEMENT_TOKEN:token})).status,401);
  const invalid=await handleMcp(request('telegram_serverless_native_migration',{operation:'prepare',sources:{evil:'code'}}),{DB:f.DB,TGCLOUD_MANAGEMENT_TOKEN:token});assert.equal((await invalid.json()).error.code,-32602);
- const catalog=await handleMcp(new Request('https://sender.test/mcp',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({jsonrpc:'2.0',id:2,method:'tools/list'})}),{});
- const migration=(await catalog.json()).result.tools.find(t=>t.name==='telegram_serverless_native_migration');assert.equal(migration.annotations.readOnlyHint,false);assert.deepEqual(migration.inputSchema.properties.operation.enum,['prepare','deploy','activate','status','pause','resume','drain']);
+ const catalog=await handleMcp(new Request('https://sender.test/mcp-admin',{method:'POST',headers:{'content-type':'application/json','oai-authenticated-user-id':'owner'},body:JSON.stringify({jsonrpc:'2.0',id:2,method:'tools/list'})}),{DB:f.DB});
+ const migration=(await catalog.json()).result.tools.find(t=>t.name==='telegram_serverless_native_migration');assert.equal(migration.annotations.readOnlyHint,false);assert.deepEqual(migration.inputSchema.properties.operation.enum,['install','prepare','deploy','activate','status','pause','resume','drain']);
  const status=await handleMcp(request('connector_status'),{DB:f.DB});const snapshot=(await status.json()).result.structuredContent;assert.equal(snapshot.serverless_native_phase,'not_started');assert.equal(snapshot.serverless_source_mode,'site_bundle');
 });
-test('combined install is admin-only and requires the locally active verified bridge',async t=>{
+test('both routes enforce the locally active verified bridge for combined install',async t=>{
  const f=fixture(t),env={DB:f.DB,TGCLOUD_MANAGEMENT_TOKEN:token};
  const tool='telegram_serverless_native_migration';
  const privateCall=req=>new Request('https://sender.test/mcp-admin',{method:'POST',headers:req.headers,body:req.body,duplex:'half'});
@@ -55,7 +55,7 @@ test('combined install is admin-only and requires the locally active verified br
  const catalog=(await visible.json()).result.tools;
  assert.ok(catalog.find(t=>t.name===tool).inputSchema.properties.operation.enum.includes('install'));
  const invoke=()=>request(tool,{operation:'install'});
- assert.equal((await (await handleMcp(invoke(),env)).json()).error.code,-32602);
+ assert.equal((await (await handleMcp(invoke(),env)).json()).result.structuredContent.code,'native_active_bridge_required');
  const response=await handleMcp(privateCall(invoke()),env);
  assert.equal((await response.json()).result.structuredContent.code,'native_active_bridge_required');
 });

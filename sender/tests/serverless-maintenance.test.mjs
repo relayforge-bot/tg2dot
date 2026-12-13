@@ -99,3 +99,30 @@ test('mutating reservation diagnostic is separate, no-args, owner/binding gated,
  const r=await runReservationDiagnostic({},context);assert.equal(r.operation,'reservation_diagnostic');assert.equal(r.serverless_mutations_performed,true);assert.equal(r.no_message_sent,true);assert.equal(r.automatic_retry_allowed,false);assert.equal(r.diagnostic.phase,'reservation_insert');assert.ok(!JSON.stringify(r).includes(token));assert.equal(f.calls.length,2);
  f.sql.prepare("UPDATE telegram_serverless_verification SET state='failed'").run();assert.equal((await runReservationDiagnostic({},context)).code,'serverless_binding_verification_required');assert.equal(f.calls.length,2);
 });
+
+test('preflight sees a nonempty project, conflicting receiver or unusable task queue before activation',async t=>{
+ const receiverUrl='https://receiver.example.com/telegram/webhook';
+ const run=async ({get={},hook='',tasks={}}={})=>{
+  const f=fixture(t,url=>Response.json({ok:true,result:url.endsWith('/get')?
+   {revision:0,canonical_modules:{},...get}:url.endsWith('/webhook')?{url:hook}:
+   {in_sync:true,queue:{pending:0,running:0},schedules:{},...tasks}}));
+  const info=await f.call('status',{freshReceiver:receiverUrl});
+  assert.ok(f.calls.every(c=>c.init.method==='GET'));
+  assert.ok(!JSON.stringify(info).includes('private.example'));
+  return info;
+ };
+ for(const hook of ['',receiverUrl])assert.equal((await run({hook})).fresh_install_ready,true);
+ for(const [options,code] of [
+   [{get:{static:{private:'private.example'}}},'native_project_not_empty'],
+   [{get:{revision:null}},'native_project_invalid'],
+   [{get:{canonical_modules:{foreign:'private.example'}}},'native_project_not_empty'],
+   [{hook:'https://private.example'},'unrelated_webhook_present'],
+   [{tasks:{queue:{pending:2,running:0}}},'native_tasks_not_empty'],
+   [{tasks:{schedules:{job:{}}}},'native_tasks_not_empty'],
+   [{tasks:{queue:null}},'native_tasks_unverified'],
+   [{tasks:{in_sync:false}},'native_tasks_not_in_sync']]){
+  const result=await run(options);
+  assert.equal(result.ok,false);
+  assert.equal(result.code,code);
+ }
+});

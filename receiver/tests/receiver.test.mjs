@@ -98,6 +98,7 @@ test('text intake checks secret, exact sender and private chat then deduplicates
   assert.equal((await armed.json()).result.structuredContent.armed, true);
   assert.equal((await acceptTelegramUpdate(incoming(update(), 'wrong'), env)).status, 403);
   for (const bad of [
+    ...['/start tg2dot_'+'a'.repeat(48),'dot-probe '+'b'.repeat(36)].map(text=>({...update(),message:{...update().message,text}})),
     { ...update(), message: { ...update().message, from: { id: 999, is_bot: false } } },
     { ...update(), message: { ...update().message, chat: { id: 999, type: 'private' } } },
     ...['guest_query_id','receiver_user','ephemeral_message_id','direct_messages_topic'].map(key => ({ ...update(), message: { ...update().message, [key]: 'fixture' } })),

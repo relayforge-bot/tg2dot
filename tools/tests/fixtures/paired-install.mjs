@@ -11,12 +11,14 @@ import sender from '../../../sender/dist/server/index.js';
 import { database as receiverDatabase } from '../../../receiver/tests/helpers/database.mjs';
 import { database as senderDatabase } from '../../../sender/tests/helpers/database.mjs';
 
-const senderDB = senderDatabase(process.argv[2], false);
+const legacy = process.argv[3]==='repair-1.0';
+const senderDB = legacy ? senderDatabase() : senderDatabase(process.argv[2], false);
+const resume = legacy || process.argv[3]==='resume';
 const receiverDB = receiverDatabase();
 const sql = new DatabaseSync(':memory:');
 const owner = 'fixture-owner';
 const chat = { id: 200000001, type: 'private' };
-const bot = { id: 200000002, is_bot: true, has_topics_enabled: true, first_name: 'Fixture' };
+const bot = { id: 200000002, is_bot: true, has_topics_enabled: true, first_name: 'Fixture',username:'fresh_setup_bot' };
 const secret = 'synthetic_webhook_secret_0123456789abcdef';
 const callbackKey = Buffer.alloc(32, 17);
 const receiverEnv = { DB:receiverDB.DB, TELEGRAM_WEBHOOK_SECRET:secret };
@@ -27,6 +29,7 @@ const callback = 'https://callback.example.com/events';
 const origin = 'https://receiver.example.com';
 const webhook = 'https://cloud.telegram.org/app123/webhook';
 const messages = [], events = [], jobs = [], uploads = [];
+let tokenBot = bot, tokenHook;
 let target = '', revision = 0, modules = {}, deploys = 0;
 let hiddenAck = false, hiddenStatus = false, offset = 0;
 class Clock extends Date { static now() { return Date.now()+offset; } }
@@ -110,8 +113,8 @@ async function route(url, init={}) {
   }
   if (host === 'https://api.telegram.org') {
     const method = pathname.split('/').at(-1);
-    if (method === 'getMe') return ok(bot);
-    if (method === 'getWebhookInfo') return ok({url:target,pending_update_count:0});
+    if (method === 'getMe') return ok(tokenBot);
+    if (method === 'getWebhookInfo') return ok({url:tokenHook??target,pending_update_count:0});
     if (method === 'setWebhook') {
       assert.equal(body.drop_pending_updates,false);
       assert.equal(body.url,origin+'/telegram/webhook');
@@ -148,7 +151,7 @@ async function route(url, init={}) {
     case '/app123/manage/deploy':
       assert.equal(revision,0);
       assert.equal(body.expected_revision,0);
-      assert.ok(body.changed_sources['tasks/dotRecover']);
+      if(!legacy)assert.ok(body.changed_sources['tasks/dotRecover']);
       modules = body.changed_sources;
       revision++;
       deploys++;
@@ -160,19 +163,26 @@ async function route(url, init={}) {
 }
 globalThis.fetch = route;
 
-async function rpc(worker,method,params,admin=false) {
+// Reuse only the endpoint that Sites actually connects. The installed catalogue
+// can outlive the base and native activations, so check stale calls too.
+async function exchange(worker,method,params) {
   const headers = {'content-type':'application/json','oai-authenticated-user-id':owner};
-  const request = new Request('https://site.example.com/'+(admin?'mcp-admin':'mcp'),{
+  const request = new Request('https://site.example.com/mcp',{
     method:'POST',headers,body:JSON.stringify({jsonrpc:'2.0',id:1,method,params})});
   const response = await worker.fetch(request,worker===sender ? senderEnv : receiverEnv);
-  const value = await response.json();
+  return response.json();
+}
+async function rpc(worker,method,params) {
+  const value = await exchange(worker,method,params);
   assert.ok(!value.error, 'RPC failed: '+(params.name ?? method)+' '+value.error?.code);
   const result = value.result.structuredContent ?? value.result;
   assert.notEqual(result.ok,false,'Tool failed: '+(params.name ?? method)+' '+result.code);
   return result;
 }
-const call = (worker,name,args={},admin=false) => rpc(worker,'tools/call',{name,arguments:args},admin);
-const migration = operation => call(sender,'telegram_serverless_native_migration',{operation},true);
+const call = (worker,name,args={}) => rpc(worker,'tools/call',{name,arguments:args});
+const migrate = 'telegram_serverless_native_migration';
+const maintain = 'telegram_serverless_maintenance';
+const migration = operation => call(sender,migrate,{operation});
 
 // These short files are generated in memory and never leave this process.
 function media(filename, mime_type, source, codec) {
@@ -218,7 +228,29 @@ async function checkMedia(update) {
   console.log('PASS: real Opus, PNG and H.264 files through the installed bridge, signed topic and one upload per receipt');
 }
 
-try {
+async function verifyInstallation(){
+  if (legacy) {
+    senderDB.sql.prepare('INSERT INTO probe_owner VALUES(1,?)').run(owner);
+    senderDB.sql.prepare('INSERT INTO telegram_binding VALUES(1,?,?,?,?,?,?,?,?)')
+      .run(owner,bot.id,chat.id,chat.id,1,1,'fixture',1);
+  }
+  async function preflight(){
+    const check=await call(sender,maintain,{operation:'status'});
+    assert.equal(check.revision,0);
+    assert.equal(check.module_count,0);
+    if(!legacy){
+      assert.equal(check.fresh_install_ready,true);
+      assert.equal(check.tasks.in_sync,true);
+    }
+    const inspected=await call(sender,maintain,{operation:'inspect_runtime'});
+    assert.equal(inspected.bot_identity_verified,true);
+    assert.equal(inspected.verification_cached,true);
+  }
+  if(!resume){
+    await preflight();
+    assert.equal(target,'');
+    assert.equal(deploys,0);
+  }
   const bound = await call(receiver,'bootstrap_receiver_owner',{nonce});
   assert.equal(bound.bootstrap_sealed,true);
   const {resources:[resource]} = await rpc(receiver,'resources/list',{});
@@ -229,24 +261,101 @@ try {
     delivery:{mode:'webhook',url:callback,secret:'whsec_'+callbackKey.toString('base64')}});
   assert.ok(subscription.id);
   assert.equal((await call(receiver,'arm_receiver',{activate_approved:true})).ok,true);
+  const catalog = async () => (await rpc(sender,'tools/list',{})).tools;
+  const published = await catalog();
+  if(!legacy){
+    assert.deepEqual(published.find(t=>t.name===migrate).inputSchema.properties.operation.enum,['install','status']);
+    assert.ok(published.some(t=>t.name===maintain));
+    assert.ok(published.find(t=>t.name==='connector_status').inputSchema.properties.verify_native);
+  }
   assert.equal((await call(sender,'telegram_activate_bridge',{activate_approved:true})).active,true);
-  assert.equal((await call(sender,'connector_status')).telegram_bridge_active,true);
-  const catalog = async admin => (await rpc(sender,'tools/list',{},admin)).tools.map(tool=>tool.name);
-  assert.ok(!(await catalog(false)).includes('telegram_serverless_native_migration'));
-  assert.ok((await catalog(true)).includes('telegram_serverless_native_migration'));
-  const inspected = await call(sender,'telegram_serverless_maintenance',{operation:'inspect_runtime'},true);
-  assert.equal(inspected.bot_identity_verified,true);
+  // State from the real interrupted onboarding. Bound, original webhook live,
+  // management token present, native still not started. Restart from status.
+  const checkpoint = await call(sender,'connector_status');
+  assert.equal(checkpoint.telegram_bridge_active,true);
+  assert.equal(checkpoint.serverless_management_verified,!resume);
+  assert.equal(checkpoint.serverless_native_phase,'not_started');
+  assert.equal(checkpoint.next_step,resume?maintain+'.inspect_runtime':migrate+'.install');
+  const during=await catalog();
+  const names = during.map(t=>t.name);
+  assert.deepEqual(during.find(t=>t.name===migrate)?.inputSchema.properties.operation.enum,['install','status']);
+  assert.ok(names.includes(maintain)&&names.includes(migrate));
+  assert.ok(!names.includes('telegram_health')&&!names.includes('telegram_activate_bridge'));
+  for (const identity of [null,'unrelated-user']) {
+    const req = new Request('https://site.example.com/mcp',{method:'POST',
+      headers:{'content-type':'application/json',...(identity?{'oai-authenticated-user-id':identity}:{})},
+      body:JSON.stringify({jsonrpc:'2.0',id:2,method:'tools/call',params:{name:migrate,arguments:{operation:'install'}}})});
+    assert.equal((await sender.fetch(req,senderEnv)).status,identity?403:401);
+  }
+  assert.equal((await exchange(sender,'tools/call',{name:migrate,arguments:{operation:'install',source:'unexpected'}})).error.code,-32602);
+  if(resume)await preflight();
+  assert.equal((await call(sender,'connector_status')).next_step,migrate+'.install');
+  tokenBot = {...bot,id:bot.id+1,username:'wrong_bot'};
+  const changed=await exchange(sender,'tools/call',{name:migrate,arguments:{operation:'install'}});
+  assert.equal(changed.result.structuredContent.code,'bot_identity_changed');
+  assert.equal(deploys,0);
+  assert.ok(!JSON.stringify(changed).includes(tokenBot.username));
+  tokenBot=bot;
   const installed = await migration('install');
   assert.deepEqual(installed.completed,['prepare','deploy','activate']);
   assert.equal(installed.phase,'active');
   assert.equal(target,webhook);
-  assert.equal((await migration('install')).replayed,true);
-  assert.equal(deploys,1);
-  const beforeReply = await call(sender,'connector_status');
+  assert.ok(!(await catalog()).some(t=>[maintain,migrate].includes(t.name)));
+  for(const [name,operation] of [[migrate,'install'],[maintain,'inspect_runtime'],[migrate,'pause']]){
+    assert.equal((await exchange(sender,'tools/call',{name,arguments:{operation}})).error.code,-32602);
+  }
+  if(legacy){
+    const final=await call(sender,'connector_status');
+    assert.equal(final.implementation_version,'1.0.0');
+    assert.equal(final.serverless_native_phase,'active');
+    assert.equal(final.serverless_native_revision,1);
+    assert.equal(deploys,1);
+    assert.equal(messages.length+events.length,0);
+    console.log('PASS: repaired 1.0.0, original Receiver and native modules, /mcp only, one deploy and no test send');
+    return;
+  }
+  // Lost install result: no repeat deploy, private admin URL or Telegram ping.
+  const beforeReply = await call(sender,'connector_status',{verify_native:true});
   assert.equal(beforeReply.install_state.phase,'active');
   assert.equal(beforeReply.reply_latency.confirmed,0);
-  assert.equal((await migration('status')).tasks.in_sync,true);
+  assert.equal(beforeReply.onboarding.first_reply_confirmed,false);
+  assert.equal(beforeReply.onboarding.actor,'none');
+  assert.equal(beforeReply.onboarding.test_message_required,false);
+  assert.equal(beforeReply.telegram_contacted,true);
+  assert.equal(beforeReply.serverless_management_contacted,true);
+  assert.equal(beforeReply.native_check.bot_identity_verified,true);
+  assert.equal(beforeReply.native_check.bot_url,'https://t.me/'+bot.username);
+  assert.equal(beforeReply.native_check.verified,true);
+  assert.equal(beforeReply.native_check.tasks.in_sync,true);
+  assert.equal(beforeReply.native_check.receiver_verified,true);
+  assert.equal(deploys,1);
   assert.equal(messages.length,0);
+  assert.equal(events.length,0);
+  for(const fault of ['bot','hook']){
+    if(fault==='bot')tokenBot={...bot,id:bot.id+1,username:'wrong_bot'};
+    else tokenHook='https://foreign.example.com/private/unknown';
+    const drift=await exchange(sender,'tools/call',{name:'connector_status',arguments:{verify_native:true}});
+    const detail=drift.result.structuredContent;
+    assert.equal(drift.result.isError,true);
+    assert.equal(detail.code,fault==='bot'?'bot_identity_changed':'native_webhook_verification_failed');
+    assert.equal(detail.native_check.verified,false);
+    assert.equal(detail.telegram_contacted,true);
+    assert.equal(detail.serverless_management_contacted,fault!=='bot');
+    assert.equal(detail.onboarding.actor,'review');
+    assert.ok(!['wrong_bot','foreign.example.com',senderEnv.TELEGRAM_BOT_TOKEN,secret].some(s=>JSON.stringify(drift).includes(s)));
+    tokenBot=bot;tokenHook=undefined;
+  }
+  const savedTarget=target;
+  target='https://foreign.example.com/webhook';
+  const drift=await exchange(sender,'tools/call',{name:'connector_status',arguments:{verify_native:true}});
+  assert.equal(drift.result.isError,true);
+  assert.equal(drift.result.structuredContent.code,'native_webhook_verification_failed');
+  assert.equal(drift.result.structuredContent.next_step,'review_existing_installation');
+  assert.ok(!JSON.stringify(drift).includes(target));
+  target=savedTarget;
+  assert.equal(deploys,1);
+  assert.equal(messages.length,0);
+  console.log('PASS: same /mcp, '+(resume?'resumed base activation':'fresh setup with early preflight')+', one deploy, read-only postcheck, zero test messages, no second OAuth');
   const update = {update_id:511,message:{message_id:18,date:Math.floor(Date.now()/1000),
     from:{id:chat.id,is_bot:false},chat,message_thread_id:7,is_topic_message:true,text:'Есть связь?'}};
   await execute(modules,'handlers/message',update.message,{update});
@@ -273,7 +382,11 @@ try {
   assert.equal(result.status,'sent');
   assert.ok(Number.isSafeInteger(result.delivery_timing.elapsed_s));
   assert.equal((await call(sender,'telegram_reply_to_bridge',reply)).replayed,true);
-  const timing = (await call(sender,'connector_status')).reply_latency;
+  const afterReply=await call(sender,'connector_status');
+  assert.equal(afterReply.onboarding.first_reply_confirmed,true);
+  assert.equal(afterReply.telegram_contacted,false);
+  assert.equal(afterReply.serverless_management_contacted,false);
+  const timing = afterReply.reply_latency;
   assert.equal(timing.samples,1);
   assert.equal(timing.confirmed,1);
   assert.equal(timing.last_s,result.delivery_timing.elapsed_s);
@@ -291,9 +404,14 @@ try {
   assert.equal(status.callback_http.samples,1);
   assert.equal(status.queue.accepted,1);
   assert.equal(status.queue.pending,0);
-  if (spawnSync('ffmpeg',['-version']).status===0) await checkMedia(update);
+  if (resume) console.log('PASS: resumed bridge handled its first genuine request in the simulation');
+  else if (spawnSync('ffmpeg',['-version']).status===0) await checkMedia(update);
   else console.log('SKIP: media exchange needs FFmpeg');
-  console.log('PASS: configured Worker bundles, sealed owner, subscription, admin install, lost ACK recovery, one topic reply and replay (simulated platforms)');
+  console.log('PASS: configured Worker bundles, sealed owner, subscription, owner install, lost ACK recovery, one topic reply and replay (simulated platforms)');
+}
+
+try {
+  await verifyInstallation();
 } finally {
   senderDB.sql.close();
   receiverDB.sql.close();

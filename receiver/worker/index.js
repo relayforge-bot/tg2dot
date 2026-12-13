@@ -1,7 +1,7 @@
 import { receiverHome } from './lib/home.mjs';
 import { handleDeliveryStatus, persistRelayProof } from './lib/delivery-status.mjs';
 export { handleDeliveryStatus } from './lib/delivery-status.mjs';
-import { relayPayloadSha256 } from '../../shared/ux-contract.mjs';
+import { relayPayloadSha256, isPairingCommand } from '../../shared/ux-contract.mjs';
 import { messageAttachment } from './lib/message-attachments.mjs';
 import { messageContext, messageContextV2 } from './lib/message-context.mjs';
 import { eventLifecycle, armReceiver, deliverTextUpdate, readBridgeMessage, bridgeInstallState, bridgeReadiness, bridgeStatus, publicFetchConfirmed, normalizeWebhookSecret, validWebhookSecret, validEventId, eventDelivery } from './lib/callback.mjs';
@@ -199,7 +199,9 @@ export async function acceptTelegramUpdate(request, env, events = {}) {
   try {
     const owner = await ownerRow(env);
     if (owner?.bootstrap_sealed !== 1) return json({ error: 'Receiver unavailable' }, 503);
-    const outcome = await deliverOwnerUpdate(await boundedJson(request), env, owner, events, secret);
+    const update = await boundedJson(request);
+    if (isPairingCommand(update?.message?.text)) return json({ok:true});
+    const outcome = await deliverOwnerUpdate(update, env, owner, events, secret);
     const response = json(outcome.status === 200 ? { ok: true } : { error: 'Receiver unavailable' }, outcome.status);
     if (outcome.retry_after) response.headers.set('Retry-After', String(outcome.retry_after));
     return response;

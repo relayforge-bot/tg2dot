@@ -57,11 +57,11 @@ test('history without timestamps and invalid outcomes cannot invent timing or ex
 test('private setup page marks the first exchange only after confirmation and prints numbers only',()=>{
   const page = (confirmed,samples=1,last_s=7,phase='active')=>renderHome({
     install_state:{phase},reply_latency:{confirmed,samples,last_s,p50_s:1,p95_s:3,max_s:'<script>'}});
-  assert.match(page(0),/Проверьте обмен/);
+  assert.match(page(0),/Можно писать боту/);
   assert.match(page(1),/Обмен подтверждён/);
   assert.match(page(1),/7 с/);
   assert.match(page(1,1,0),/Менее секунды/);
-  assert.doesNotMatch(page(1,0,null),/Проверьте обмен|null|undefined/);
+  assert.doesNotMatch(page(1,0,null),/Можно писать боту|null|undefined/);
   assert.doesNotMatch(page(1,1,'<script>'),/<script>/);
   assert.doesNotMatch(page(1,1,3,'native'),/Обмен подтверждён/);
 });

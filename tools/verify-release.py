@@ -5,6 +5,7 @@ import hashlib
 import json
 import pathlib
 import stat
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -75,8 +76,13 @@ def verify(archive, tmp, cache):
     run(cli + ['pair', 'appgprj_fixture_receiver', 'https://Receiver.Example.com:443/',
                '--fresh-install'], data=binding)
     check_phase('configured')
-    run(['node', '--experimental-vm-modules', '--disable-warning=ExperimentalWarning',
-         'tools/tests/fixtures/paired-install.mjs', fixture_db])
+    # Start both the fresh and interrupted installations from the same verified
+    # bootstrap. Neither flow can depend on a second OAuth endpoint.
+    resume_db = tmp/'resume.sqlite'
+    shutil.copyfile(fixture_db, resume_db)
+    for db, scenario in [(fixture_db, 'fresh'), (resume_db, 'resume')]:
+        run(['node', '--experimental-vm-modules', '--disable-warning=ExperimentalWarning',
+             'tools/tests/fixtures/paired-install.mjs', db, scenario])
     # Deliberately do not configure optional external recovery or provision any credentials.
     for component in ('receiver', 'sender'):
         run(['npm', 'test'], root/component)

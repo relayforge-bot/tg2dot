@@ -28,10 +28,17 @@ source = probe.read_text()
 needle = "  if(body.method==='initialize')"
 block = """  // BEGIN PORTABLE PRIVATE BOOTSTRAP GUARD
   if(new URL(request.url).pathname==='/mcp-admin')return error(id,-32003,'Private bootstrap only',403);
-  const bootstrapTools=new Set(['connector_status','bootstrap_sender_owner','telegram_health','telegram_inspect_test','telegram_bind_test_chat','telegram_send_test_reply']);
+  const bootstrapTools=new Set(['connector_status','bootstrap_sender_owner','telegram_health','telegram_pair_owner']);
   if(body.method==='events/subscribe'||body.method==='events/unsubscribe')return error(id,-32003,'Private bootstrap only',403);
   if(body.method==='tools/call'&&!bootstrapTools.has(body.params?.name))return error(id,-32003,'Private bootstrap only',403);
-  if(body.method==='tools/list')return rpc(id,{tools:tools.filter(t=>bootstrapTools.has(t.name))});
+  if(body.method==='tools/list'){
+    const principal=request.headers.get('oai-authenticated-user-id');
+    try{
+      const bound=principal&&env.DB&&await owner(env.DB);
+      if(bound&&bound.user_id!==principal)return error(id,-32003,'Only the bound Site owner can use this connector',403);
+      return rpc(id,{tools:tools.filter(t=>bootstrapTools.has(t.name))});
+    }catch(e){return error(id,-32603,failureCode(e));}
+  }
   // END PORTABLE PRIVATE BOOTSTRAP GUARD
 """
 if block not in source:
