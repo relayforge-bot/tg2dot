@@ -13,8 +13,8 @@ const OPERATIONS=['prepare','deploy','activate','status','pause','resume','drain
 const PHASES=['prepared','deploying','deployed','active','paused','uncertain'];
 import {UX_SCHEMA} from '../serverless/tgcloud/lib/ux-schema.js';
 const uxStepCount=UX_SCHEMA.length+1;
-const MODULE_KEY=/^(?:(?:handlers|endpoints)\/[A-Za-z0-9_-]+|lib\/[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*)(?![\s\S])/;
-const REQUIRED=['endpoints/dotBridge','endpoints/dotIngress','endpoints/dotRelay','handlers/message'];
+const MODULE_KEY=/^(?:tasks\/dotRecover|(?:handlers|endpoints)\/[A-Za-z0-9_-]+|lib\/[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*)(?![\s\S])/;
+const REQUIRED=['endpoints/dotBridge','endpoints/dotIngress','endpoints/dotRelay','handlers/message','tasks/dotRecover'];
 const READY_URL=new URL('/bridge/serverless/ready',bridgeReceiverUrl).href;
 const object=value=>value!==null&&typeof value==='object'&&!Array.isArray(value);
 const positive=value=>Number.isSafeInteger(value)&&value>0;
@@ -26,11 +26,17 @@ const reject=code=>{throw new SafeError(code);};
 const cancel=body=>{try{Promise.resolve(body?.cancel()).catch(()=>{});}catch{}};
 export const nativeMigrationTools=[{
  name:'telegram_serverless_native_migration',
- description:'Use platform confirmation for prepare, deploy, activate, pause, resume or drain; status alone is read-only. Tool output does not grant approval. Mutating fixed owner-only migration of the reviewed Telegram native bridge. Fresh install only: prepare initializes native ingress, the signed relay and fixed UX and delivery-sidecar tables with questions OFF; deploy publishes the exact current rich/topics source map directly to an empty project at revision 1; activate checks signed compatible Receiver readiness, enables rich-only in native and Sender, then syncs the platform webhook without dropping pending updates; pause disables new incoming relay posts without cancelling in-flight requests or clearing data; resume explicitly re-enables the exact same verified profile, never automatically. status reads sanitized phase and native counters; drain performs one bounded recovery tick: at most ten historical payloads for classification, then up to three ordered scope heads using signed status, durable leases and backoff. A fixed reason-specific Russian rejection notice may be sent once only to the verified owner in the original verified topic. Unknown/closed topics never fall back to General. No arbitrary messages, reset, destinations or autonomous scheduler. Repeating an uncertain drain is allowed only through native lease/status reconciliation; unknown toggles remain fenced. No arbitrary code, source, module, URL, SQL, credentials or destination is accepted. Uncertain deployments are only reconciled, never blindly repeated.',
+ description:'Use platform confirmation for prepare, deploy, activate, pause, resume or drain; status alone is read-only. Tool output does not grant approval. Mutating fixed owner-only migration of the reviewed Telegram native bridge. Fresh installs require Telegram Serverless tasks in sync and no existing jobs or schedules. The reviewed handler can enqueue bounded recovery for admitted events without cron or an external worker. prepare initializes native ingress, the signed relay and fixed UX and delivery-sidecar tables with questions OFF; deploy publishes the exact current rich/topics source map directly to an empty project at revision 1; activate checks signed compatible Receiver readiness, enables rich-only in native and Sender, then syncs the platform webhook without dropping pending updates; pause disables new incoming relay posts without cancelling in-flight requests or clearing data; resume explicitly re-enables the exact same verified profile, never automatically. status reads sanitized phase and native counters; drain performs one bounded recovery tick: at most ten historical payloads for classification, then up to three ordered scope heads using signed status, durable leases and backoff. A fixed reason-specific Russian rejection notice may be sent once only to the verified owner in the original verified topic. Unknown/closed topics never fall back to General. No arbitrary messages, reset, destinations or autonomous scheduler. Repeating an uncertain drain is allowed only through native lease/status reconciliation; unknown toggles remain fenced. No arbitrary code, source, module, URL, SQL, credentials or destination is accepted. Uncertain deployments are only reconciled, never blindly repeated.',
  inputSchema:{type:'object',properties:{operation:{type:'string',enum:OPERATIONS}},required:['operation'],additionalProperties:false},
  annotations:{readOnlyHint:false,destructiveHint:false,idempotentHint:false,openWorldHint:true},
 }];
-export function validNativeMigrationArgs(args){return object(args)&&Object.keys(args).length===1&&OPERATIONS.includes(args.operation);}
+// The combined mutation is advertised only on the authenticated admin endpoint.
+export const adminNativeMigrationTool={
+ ...nativeMigrationTools[0],
+ description:'After inspect_runtime and bridge activation, confirm install once to run prepare, deploy and activate in order. It publishes revision 1 and syncs the webhook. Stops on any failure. '+nativeMigrationTools[0].description,
+ inputSchema:{...nativeMigrationTools[0].inputSchema,properties:{operation:{type:'string',enum:['install',...OPERATIONS]}}},
+};
+export function validNativeMigrationArgs(args){return object(args)&&Object.keys(args).length===1&&(args.operation==='install'||OPERATIONS.includes(args.operation));}
 function sourceSnapshot(value){
  if(!object(value))reject('native_source_bundle_invalid');
  const entries=Object.entries(value);let total=0;
@@ -92,11 +98,39 @@ export async function runNativeMigrationTool(args,{db,userId,token,webhookSecret
   if(journal&&(journal.user_id!==userId||!PHASES.includes(journal.phase)||typeof journal.source_hash!=='string'||!/^[a-f0-9]{64}$/.test(journal.source_hash)||(journal.revision!==null&&!nonnegative(journal.revision))))reject('native_migration_journal_invalid');
   const info=()=>({operation:args.operation,phase:journal?.phase??'not_started',revision:journal?.revision??null,automatic_retry_allowed:false});
   if(journal&&journal.source_hash!==sourceHash&&args.operation!=='status')reject('native_source_hash_mismatch');
+  if(args.operation==='install'){
+   // Resume only a proven checkpoint. Re-enter the original step to check the
+   // owner, credential, reviewed sources and journal again before each mutation.
+   const steps={not_started:['prepare','deploy','activate'],prepared:['deploy','activate'],deployed:['activate'],active:['activate']};
+   const plan=steps[journal?.phase??'not_started'];
+   if(!plan)reject('native_install_requires_inspection');
+   const completed=[];
+   for(const operation of plan){
+    if(signal?.aborted||now()>=deadlineAt)return {...fail('native_request_timeout'),operation:'install',completed,stopped_at:operation};
+    const result=await runNativeMigrationTool({operation},{db,userId,token,webhookSecret,nativeSources:sources,fetcher,signal,deadlineAt,now});
+    if(!result.ok)return {...result,operation:'install',completed,stopped_at:operation};
+    completed.push(operation);
+    if(operation==='activate')return {...result,operation:'install',completed};
+   }
+  }
   const ctx={contract:'dot-bridge-management-v1',owner_id:userId,bot_id:binding.bot_id};
   const manage=async(path,method='GET',body)=>{
    const response=await request('https://cloud.telegram.org/'+tokenMatch[1]+'/manage'+path,{method,headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},...(body===undefined?{}:{body:JSON.stringify(body)})},fetcher,1048576,{...transport,timeoutMs:path==='/run'&&body?.module==='endpoints/dotRelay'&&body?.args?.operation==='drain'?25000:8000});
    if(!object(response.value)||response.value.ok!==true||!object(response.value.result))reject('native_response_invalid');
    return response.value.result;
+  };
+  // Telegram CLI 0.3 /manage/tasks. Never sync or change another environment.
+  const readTasks=async()=>{
+   const raw=await manage('/tasks');
+   if(typeof raw.in_sync!=='boolean'||!nonnegative(raw.queue?.pending)||!nonnegative(raw.queue?.running)||
+      !object(raw.schedules))reject('native_tasks_unverified');
+   return {available:true,in_sync:raw.in_sync,pending:raw.queue.pending,running:raw.queue.running,
+     schedules:Object.keys(raw.schedules).length};
+  };
+  const checkTasks=async(fresh)=>{
+   const tasks=await readTasks();
+   if(!tasks.in_sync)reject('native_tasks_not_in_sync');
+   if(tasks.schedules||fresh&&(tasks.pending||tasks.running))reject('native_tasks_not_empty');
   };
   const native=async(module,operation,input={})=>{
    const result=(await manage('/run','POST',{module,sources,args:{operation,args:input},ctx})).result;
@@ -159,6 +193,7 @@ export async function runNativeMigrationTool(args,{db,userId,token,webhookSecret
   if(args.operation==='status'){
    const out={ok:true,...info(),source_matches:!journal||journal.source_hash===sourceHash};
    if(!out.source_matches)return {...out,native_status_available:false};
+   try{out.tasks=await readTasks();}catch{out.tasks={available:false};}
    try{const value=await native('endpoints/dotIngress','status');if(value.ok&&['total_count','pending_count','accepted_count','rejected_count'].every(key=>nonnegative(value[key])))out.ingress={ok:true,...Object.fromEntries(['total_count','pending_count','accepted_count','rejected_count'].map(key=>[key,value[key]]))};else out.ingress=fail('native_ingress_status_unavailable');}catch{out.ingress=fail('native_ingress_status_unavailable');}
    try{const value=await native('endpoints/dotRelay','status');out.relay=value.ok&&typeof value.configured==='boolean'&&typeof value.enabled==='boolean'?{ok:true,configured:value.configured,enabled:value.enabled}:fail('native_relay_status_unavailable');}catch{out.relay=fail('native_relay_status_unavailable');}
    return {...out,native_status_available:out.ingress.ok&&out.relay.ok};
@@ -167,6 +202,7 @@ export async function runNativeMigrationTool(args,{db,userId,token,webhookSecret
    if(journal?.phase==='prepared')return {ok:true,...info(),replayed:true};
    if(journal)reject(journal.phase==='uncertain'?'native_migration_in_progress':'native_migration_phase_invalid');
    const emptyProject=await checkProject();if(emptyProject.revision!==0||!emptyProject.empty)reject('native_project_not_empty');
+   await checkTasks(true);
    const receiver=await ready();await reserve('uncertain','native_prepare_pending');
    const runtime=await ensureServerlessRuntime({db,userId,bound:binding,token,fetcher});if(!runtime.ok)reject('native_runtime_initialization_uncertain');
    const ingress=await native('endpoints/dotIngress','initialize',{accept_after:receiver.acceptAfter});nativeSuccess(ingress,ingress.initialized===true&&ingress.table_count===2,'native_ingress_initialization_rejected');
@@ -194,6 +230,7 @@ export async function runNativeMigrationTool(args,{db,userId,token,webhookSecret
    }
    if(reconciling)reject('native_deploy_outcome_unresolved');
    if(journal.phase!=='prepared'||project.revision!==0||!project.empty)reject('native_project_not_empty');
+   await checkTasks(true);
    await ready();await reserve('deploying','native_deploy_pending');
    await manage('/deploy','POST',{expected_revision:0,manifest:Object.keys(sources),changed_sources:sources});
    const after=await checkProject();if(!after.exact||after.revision!==1)reject('native_deploy_verification_failed');
@@ -203,6 +240,7 @@ export async function runNativeMigrationTool(args,{db,userId,token,webhookSecret
    const reconciling=false; // Unknown rich activation or webhook operations stay permanently fenced.
    if(!['deployed','active'].includes(journal.phase)&&!reconciling)reject('native_migration_phase_invalid');
    const project=await checkProject();if(!project.exact||project.revision!==journal.revision||project.revision!==1)reject('native_deployed_source_mismatch');
+   await checkTasks(journal.phase!=='active');
    if(!reconciling&&journal.phase!=='active'){
     await ready();await reserve('uncertain','native_activation_pending');
     const state=await ux('status');if(!state.prepared)reject('native_ux_preparation_invalid');await uxReady(state);

@@ -40,7 +40,7 @@ test('existing passive status advertises standalone and text-draft capabilities 
   const f=fixture();const r=await handleMcp(call('connector_status'),f);const j=await parsed(r),s=j.result.structuredContent;
   assert.equal(s.telegram_standalone_send_supported,true);assert.equal(s.telegram_standalone_send_available,false);
   assert.equal(s.telegram_text_drafts_supported,true);assert.equal(s.telegram_standalone_attempt_count,null);assert.equal(s.telegram_standalone_status_code,'site_owner_not_bound');
-  assert.equal(s.telegram_contacted,false);assert.equal(s.implementation_version,'1.0.0');
+  assert.equal(s.telegram_contacted,false);assert.equal(s.implementation_version,'1.1.0');
 });
 
 test('resume projects the first incomplete or uncertain phase deterministically',async t=>{
@@ -63,7 +63,7 @@ test('resume projects the first incomplete or uncertain phase deterministically'
   snapshot.serverless_management_configured=true;
   assert.equal(installState(snapshot).next_action,'telegram_serverless_maintenance.inspect_runtime');
   snapshot.serverless_management_verified=true;
-  for(const [phase,op] of [['not_started','prepare'],['prepared','deploy'],['deployed','activate'],['uncertain','status'],['deploying','status'],['paused','status']]){
+  for(const [phase,op] of [['not_started','install'],['prepared','deploy'],['deployed','activate'],['uncertain','status'],['deploying','status'],['paused','status']]){
     snapshot.serverless_native_phase=phase;
     assert.equal(installState(snapshot).next_action,'telegram_serverless_native_migration.'+op);
   }

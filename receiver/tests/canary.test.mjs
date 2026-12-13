@@ -35,5 +35,26 @@ test('browser canary sends one fixed invalid request without credentials or appl
   assert.equal(options.referrerPolicy, 'no-referrer');
   assert.deepEqual(Object.keys(options.headers).sort(), ['X-Telegram-Bot-Api-Secret-Token', 'content-type']);
   assert.equal(options.headers['X-Telegram-Bot-Api-Secret-Token'], 'NONSECRET.CANARY.BROWSER.20260930.A1');
-  assert.equal(status.textContent, 'HTTP 403: test request reached the receiver and was rejected');
+  assert.match(status.textContent, /Вход доступен.+403/);
+});
+
+test('public Receiver home is a static diagnostic, never a claim about installation state', async () => {
+  const env = { TELEGRAM_WEBHOOK_SECRET:'fixture_only_secret_abcdefghijklmnopqrstuvwxyz',
+    DB:{prepare(){ assert.fail('A public visit must not read the bridge'); }} };
+  const request = method => worker.fetch(new Request('https://receiver.test/',{method}),env);
+  const home = await request('GET');
+  const html = await home.text();
+  assert.match(html, /<html lang="ru">/);
+  assert.match(html, /tg2dot/);
+  assert.doesNotMatch(html, /activation is pending|activation remains off|fixture_only|<form|<input|<iframe|\b(?:src|href)=/i);
+  const policy = home.headers.get('content-security-policy');
+  const css = html.match(/<style>([\s\S]*?)<\/style>/)[1];
+  assert.ok(policy.includes("style-src 'sha256-"+createHash('sha256').update(css).digest('base64')+"'"));
+  assert.doesNotMatch(policy, /unsafe-inline/);
+  assert.match(policy, /frame-ancestors 'none'/);
+  assert.equal(home.headers.get('referrer-policy'),'no-referrer');
+  assert.equal(home.headers.get('cache-control'),'no-store');
+  const head = await request('HEAD');
+  assert.equal(await head.text(),'');
+  assert.equal(head.headers.get('content-security-policy'),policy);
 });

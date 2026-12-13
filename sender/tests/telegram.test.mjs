@@ -28,3 +28,21 @@ test('an existing inspection lease prevents a second poll without any network',a
 test('a persisted in-flight attempt never causes a retry after interruption',async()=>{const env=context();await bind(env);env.sql.prepare('INSERT INTO telegram_outbox (singleton,user_id,bot_id,chat_id,state,attempted_at) VALUES (1,?,?,?,?,?)').run('owner-a',90001,10001,'sending','2026-09-30T18:30:00Z');const n=transport();const r=await call(env,'telegram_send_test_reply',{send_approved:true},n);assert.equal(r.data.status,'ambiguous');assert.equal(n.calls.length,0);});
 test('failed outcome storage leaves durable no-retry in-flight state',async()=>{const env=context();const n=transport();await bind(env,n);const real=env.DB.prepare;env.DB.prepare=query=>query.startsWith('UPDATE telegram_outbox')?{bind:()=>({run:async()=>{throw new Error('database unavailable');}})}:real(query);const r=await call(env,'telegram_send_test_reply',{send_approved:true},n);assert.equal(r.data.status,'ambiguous');assert.equal(r.data.code,'send_outcome_storage_uncertain');env.DB.prepare=real;const again=await call(env,'telegram_send_test_reply',{send_approved:true},n);assert.equal(again.data.status,'ambiguous');assert.equal(n.calls.filter(c=>c.method==='sendMessage').length,1);});
 test('malformed or server-error failure envelopes remain ambiguous',async()=>{for(const response of [{status:502,value:{ok:false}},{status:500,value:{ok:false,error_code:500,description:'upstream error'}},{status:200,value:{ok:false,error_code:400}},{status:408,value:{ok:false,error_code:408}}]){const env=context();const n=transport();const real=n.fetcher;n.fetcher=async(url,options)=>url.endsWith('/sendMessage')?Response.json(response.value,{status:response.status}):real(url,options);await bind(env,n);const r=await call(env,'telegram_send_test_reply',{send_approved:true},n);assert.equal(r.data.status,'ambiguous');assert.equal(env.sql.prepare('SELECT state FROM telegram_outbox').get().state,'ambiguous');}});
+
+test('only the confirmed private binding can supply fresh installation IDs',async t=>{
+ const f=context();t.after(()=>f.sql.close());
+ const n=transport();
+ assert.equal((await call(f,'telegram_health',{},n)).data.installation_binding,undefined);
+ const inspect=await call(f,'telegram_inspect_test',{challenge:CHALLENGE,no_other_consumer_confirmed:true},n);
+ assert.ok(!JSON.stringify(inspect.data).includes(String(from.id)));
+ const args={candidate_ref:inspect.data.candidates[0].candidate_ref,challenge:CHALLENGE,owner_confirmed_in_original_chat:true};
+ const changed=transport({botInfo:{...bot,id:99887}});
+ assert.equal((await call(f,'telegram_bind_test_chat',args,changed)).data.code,'bot_identity_changed');
+ assert.equal(f.sql.prepare('SELECT count(*) n FROM telegram_binding').get().n,0);
+ const bound=await call(f,'telegram_bind_test_chat',args,n);
+ const expected={verified_bot_id:bot.id,verified_owner_chat_id:from.id};
+ assert.deepEqual(bound.data.installation_binding,expected);
+ assert.deepEqual((await call(f,'telegram_health',{},n)).data.installation_binding,expected);
+ assert.equal((await call(f,'telegram_health',{},changed)).data.installation_binding,undefined);
+ assert.equal((await call(f,'telegram_health',{},n,'not-owner')).http,403);
+});

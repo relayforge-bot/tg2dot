@@ -1,3 +1,4 @@
+import {renderHome,homePolicy} from './home.mjs';
 import {handleRecoveryWake} from '../lib/telegram-recovery.mjs';
 import {handleMcp,statusSnapshot,failureCode} from '../lib/probe.mjs';
 const headers={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'};
@@ -25,7 +26,11 @@ export default {
   }
   if(path==='/'&&request.method==='GET') {
    if(!request.headers.get('oai-authenticated-user-id'))return new Response(null,{status:302,headers:{...headers,Location:'/signin-with-chatgpt?return_to=%2F'}});
-   return new Response('<!doctype html><html lang="ru"><meta charset="utf-8"><title>Telegram bridge</title><h1>Закрытый Telegram bridge</h1><p>Управление выполняет ваш dot через MCP. Токен вводится только через Sites → More actions → Settings как секрет TELEGRAM_BOT_TOKEN. Никогда не вставляйте его в чат или файлы репозитория.</p><p>Привязка личного чата требует подтверждения в исходном разговоре dot. <a href="/api/status">Состояние</a></p></html>',{headers:{...headers,'Content-Type':'text/html; charset=utf-8','Content-Security-Policy':"default-src 'none'; base-uri 'none'; frame-ancestors 'none'"}});
+   let snapshot;
+   try{snapshot=await statusSnapshot(env,request.headers.get('oai-authenticated-user-id'));}
+   catch(error){if(error?.message==='owner_mismatch')return new Response(null,{status:403,headers});}
+   return new Response(renderHome(snapshot),{status:snapshot?200:503,headers:{...headers,
+    'Content-Type':'text/html; charset=utf-8','Content-Security-Policy':homePolicy,'Referrer-Policy':'no-referrer'}});
   }
   return new Response('Not found',{status:404,headers});
  }

@@ -1,4 +1,4 @@
-/** Latency optimization only. Independent scheduled recovery is still required.
+/** Bounded immediate work. A delayed Telegram task may resume it independently.
  * Each relay call keeps its own <=3-row claim/reconciliation boundary. The
  * elapsed budget prevents STARTING another call, not cancellation of a send. */
 export async function continueDelivery(relay, context, now = Date.now) {

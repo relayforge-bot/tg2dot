@@ -21,7 +21,7 @@ class SafeError extends Error {constructor(code){super(code);this.code=code;}}
 const reject=code=>{throw new SafeError(code);};
 // Wire module keys omit .js. Only lib permits nested directories. A strict
 // end-of-input assertion also rejects trailing newlines accepted by JS `$`.
-const MODULE_KEY=/^(?:schema|(?:handlers|endpoints)\/[A-Za-z0-9_-]+|lib\/[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*)(?![\s\S])/;
+const MODULE_KEY=/^(?:schema|tasks\/dotRecover|(?:handlers|endpoints)\/[A-Za-z0-9_-]+|lib\/[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*)(?![\s\S])/;
 function cancel(reader){
  if(!reader)return;
  try{Promise.resolve(reader.cancel()).catch(()=>{});}catch{}

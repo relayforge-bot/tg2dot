@@ -26,6 +26,7 @@ const normalizeState = state => state === 'sending' ? 'ambiguous' : state;
 const outcome = (row, replayed = true) => ({
   ok: row.state === 'sent', status: normalizeState(row.state),
   telegram_message_id: row.telegram_message_id ?? null, code: row.result_code ?? null,
+  ...(!replayed && positive(row.telegram_sent_at_s) ? {telegram_sent_at_s:row.telegram_sent_at_s} : {}),
   telegram_http_status: row.telegram_http_status ?? null,
   rejection_reason: row.rejection_reason ?? null, replayed, automatic_retry_allowed: false,
 });
@@ -332,7 +333,7 @@ export function createRuntime({ db, api, BotApiError, crypto = globalThis.crypto
         ...result,
         state: 'sent',
         result_code: null,
-        telegram_message_id: sent.message_id
+        telegram_message_id: sent.message_id, telegram_sent_at_s: kind === 'reply' ? sent.date : undefined
       };
     } catch (error) {
       result = {
@@ -443,7 +444,7 @@ export function createRuntime({ db, api, BotApiError, crypto = globalThis.crypto
       await stillEnabled(config); await current();
       const params = { chat_id: config.chat_id, ...(proof?.admitted_route?.kind==='topic' && kind!=='complete' ? {message_thread_id:proof.admitted_route.thread_id} : {}), ...(kind === 'complete' ? { message_id: targetId } : {}), text: args.text, ...(kind === 'reply' ? { reply_parameters: { message_id: proof.message_id, allow_sending_without_reply: false } } : {}), link_preview_options: { is_disabled: true } };
       const sent = kind === 'complete' ? await api.editMessageText(params) : await api.sendMessage(params);
-      if (positive(sent?.message_id) && (kind !== 'complete' || sent.message_id === targetId) && sent.chat?.type === 'private' && sent.chat.id === config.chat_id && sent.text === args.text && (proof?.admitted_route?.kind!=='topic' || sent.message_thread_id===proof.admitted_route.thread_id)) result = { ...result, state: 'sent', result_code: null, telegram_message_id: sent.message_id };
+      if (positive(sent?.message_id) && (kind !== 'complete' || sent.message_id === targetId) && sent.chat?.type === 'private' && sent.chat.id === config.chat_id && sent.text === args.text && (proof?.admitted_route?.kind!=='topic' || sent.message_thread_id===proof.admitted_route.thread_id)) result = { ...result, state: 'sent', result_code: null, telegram_message_id: sent.message_id, telegram_sent_at_s: kind === 'reply' ? sent.date : undefined };
     } catch (error) { result = { ...result, ...apiFailure(error) }; }
     try {
       await run('UPDATE dot_bridge_attempts SET state=?,telegram_message_id=?,result_code=?,telegram_http_status=?,rejection_reason=? WHERE attempt_key=?', result.state, result.telegram_message_id, result.result_code, result.telegram_http_status, result.rejection_reason, key);

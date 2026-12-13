@@ -22,7 +22,7 @@ function verify(value, secret, bound) {
   const now = Math.floor(Date.now() / 1000);
   if (proof.received_at < now - 86400 || proof.received_at > now + 60) reject('stale_attachment_receipt');
   const a = proof.attachment;
-  if (!object(a) || !['photo','document','voice','audio'].includes(a.kind) || typeof a.file_id !== 'string' || !/^[A-Za-z0-9_-]{1,1024}$/.test(a.file_id)) reject('invalid_attachment_receipt');
+  if (!object(a) || !['photo','document','voice','audio','video','video_note'].includes(a.kind) || typeof a.file_id !== 'string' || !/^[A-Za-z0-9_-]{1,1024}$/.test(a.file_id)) reject('invalid_attachment_receipt');
   const allowed = ['kind','file_id','file_unique_id','file_size','file_name','mime_type','width','height','duration'];
   if (Object.keys(a).some(k => !allowed.includes(k))) reject('invalid_attachment_receipt');
   for (const [key, max] of [['file_unique_id',256],['file_name',256],['mime_type',128]]) if (a[key] !== undefined && (typeof a[key] !== 'string' || a[key].length > max)) reject('invalid_attachment_receipt');
@@ -56,6 +56,7 @@ function sniff(bytes, kind) {
 }
 function compatible(actual, hint, kind) {
   const mime = hint?.toLowerCase().split(';')[0].trim();
+  if (['video','video_note'].includes(kind) && !['video/mp4','video/webm'].includes(actual)) return false;
   if (kind === 'photo' && !actual.startsWith('image/')) return false;
   if (['voice','audio'].includes(kind) && !actual.startsWith('audio/')) return false;
   if (!mime || mime === 'application/octet-stream' || actual === mime) return true;

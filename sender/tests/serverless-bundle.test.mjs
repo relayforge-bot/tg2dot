@@ -10,12 +10,12 @@ import {DatabaseSync} from 'node:sqlite';
 import * as generated from '../lib/serverless-runtime-bundle.mjs';
 const names=['runtimeSources','initializeSources','enableSources','preflightSources','reservationDiagnosticSources','transportProbeSources','uxInitializeSources','nativeSources','uxNativeSources','uxContextGuardSources'];
 const sourceHash=sources=>createHash('sha256').update(JSON.stringify(Object.entries(sources).sort(([a],[b])=>a<b?-1:a>b?1:0))).digest('hex');
-test('fresh native installation directly uses current exact map, not historical baselines',()=>{assert.deepEqual(generated.nativeSources,generated.uxContextGuardSources);assert.equal(Object.keys(generated.nativeSources).length,23);assert.equal(generated.uxTopicPatchSources,undefined);});
+test('fresh native installation directly uses current exact map, not historical baselines',()=>{assert.deepEqual(generated.nativeSources,generated.uxContextGuardSources);assert.equal(Object.keys(generated.nativeSources).length,25);assert.equal(generated.uxTopicPatchSources,undefined);});
 test('all generated snapshots are independent exact closed source maps and deterministic',()=>{
  const bundles=Object.fromEntries(names.map(name=>[name,generated[name]]));
  for(const [bundle,sources] of Object.entries(bundles)){
   assert.ok(sources,bundle+' must exist');
-  assert.equal(Object.keys(sources).length,['nativeSources','uxNativeSources','uxContextGuardSources'].includes(bundle)?23:bundle==='uxInitializeSources'?6:bundle==='transportProbeSources'?2:bundle==='reservationDiagnosticSources'?10:['runtimeSources','preflightSources'].includes(bundle)?9:3);assert.equal(Object.isFrozen(sources),true);
+  assert.equal(Object.keys(sources).length,['nativeSources','uxNativeSources','uxContextGuardSources'].includes(bundle)?25:bundle==='uxInitializeSources'?6:bundle==='transportProbeSources'?2:bundle==='reservationDiagnosticSources'?10:['runtimeSources','preflightSources'].includes(bundle)?9:3);assert.equal(Object.isFrozen(sources),true);
   for(const [name,source] of Object.entries(sources)){
    assert.equal(source,readFileSync(new URL('../serverless/tgcloud/'+name+'.js',import.meta.url),'utf8'));
    for(const match of source.matchAll(/\bfrom\s*['"]([^'"]+)['"]/g)){

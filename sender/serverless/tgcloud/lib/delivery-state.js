@@ -1,5 +1,9 @@
 /** Additive delivery metadata only. Original queue bytes and counters are never reset. */
 export const DELIVERY_SCHEMA=[
+ {name:'dot_bridge_recovery_wake',sql:`CREATE TABLE IF NOT EXISTS dot_bridge_recovery_wake (
+ singleton INTEGER PRIMARY KEY CHECK (singleton=1), owner_id TEXT NOT NULL, bot_id INTEGER NOT NULL,
+ chat_id INTEGER NOT NULL, sender_id INTEGER NOT NULL, ticket TEXT NOT NULL, due_at INTEGER NOT NULL,
+ remaining INTEGER NOT NULL CHECK (remaining BETWEEN 1 AND 12))`},
  {name:'dot_bridge_delivery',sql:`CREATE TABLE IF NOT EXISTS dot_bridge_delivery (
  relay_version INTEGER NOT NULL CHECK (relay_version IN (1,2)), update_id INTEGER NOT NULL,
  payload_sha256 TEXT NOT NULL, scope TEXT NOT NULL, phase TEXT NOT NULL CHECK (phase IN ('ready','sending','reconcile','blocked','accepted','rejected')),

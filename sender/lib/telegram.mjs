@@ -5,9 +5,9 @@ const challenge={type:'string',pattern:challengePattern,description:'The unique 
 const object=(properties={},required=Object.keys(properties))=>({type:'object',properties,required,additionalProperties:false});
 const annotations=(readOnlyHint=false)=>({readOnlyHint,destructiveHint:false,idempotentHint:true,openWorldHint:true});
 export const telegramTools=[
- {name:'telegram_health',description:'Read-only: call getMe and getWebhookInfo using the user-entered hosted secret. Returns bot identity and webhook presence, never credentials or webhook URL. Does not read messages or prove Telegram owner-only access settings.',inputSchema:object(),annotations:annotations(true)},
+ {name:'telegram_health',description:'Read-only: call getMe and getWebhookInfo using the user-entered hosted secret. Returns bot identity and webhook presence. Before activation a confirmed and matching owner may recover installation_binding privately. Never echo installation identifiers. No credentials or webhook URL. Does not read messages or prove Telegram owner-only access settings.',inputSchema:object(),annotations:annotations(true)},
  {name:'telegram_inspect_test',description:'Inspect the first 100 unconfirmed updates WITHOUT an offset or subscription change; store only fresh private messages matching the unique test challenge. Requires the user to confirm no other application polls this bot. Stops if a webhook exists. A matching sender is only a candidate, never automatically the owner.',inputSchema:object({challenge,no_other_consumer_confirmed:{type:'boolean',const:true,description:'True only after the user confirms no other application consumes this bot’s updates.'}}),annotations:annotations()},
- {name:'telegram_bind_test_chat',description:'Bind one observed private-chat candidate for this one-message experiment, only after the user confirms in the original dot chat that they sent the exact unique challenge from their own Telegram account. No arbitrary chat ID is accepted. Binding cannot be changed through this tool.',inputSchema:object({candidate_ref:{type:'string',pattern:'^[0-9]+:[0-9]+$'},challenge,owner_confirmed_in_original_chat:{type:'boolean',const:true}}),annotations:annotations()},
+ {name:'telegram_bind_test_chat',description:'Bind one observed private-chat candidate for a fresh tg2dot installation, only after the user confirms in the original dot chat that they sent the exact unique challenge from their own Telegram account. No arbitrary chat ID is accepted. Binding cannot be changed through this tool. Pass installation_binding privately to tools/install.py pair on stdin. Never echo identifiers in chat.',inputSchema:object({candidate_ref:{type:'string',pattern:'^[0-9]+:[0-9]+$'},challenge,owner_confirmed_in_original_chat:{type:'boolean',const:true}}),annotations:annotations()},
  {name:'telegram_send_test_reply',description:'Send exactly one fixed harmless reply to the verified bound private chat, as a reply to its challenge message. Fixed text: «Это dot. Тестовая связь с Telegram работает.» Requires the user’s approved experiment. Persistent outcome prevents automatic retries, including ambiguous or rejected outcomes. Accepts no destination or custom text.',inputSchema:object({send_approved:{type:'boolean',const:true}}),annotations:annotations()},
 ];
 
@@ -64,6 +64,11 @@ async function api(token,method,payload,fetcher){
 async function botIdentity(token,fetcher){const bot=await api(token,'getMe',{},fetcher);if(!positive(bot?.id)||bot.is_bot!==true)throw new TelegramError('telegram_response_uncertain');return {id:bot.id,username:safeName(bot.username),first_name:safeName(bot.first_name)};}
 async function health(token,fetcher){const bot=await botIdentity(token,fetcher);const webhook=await api(token,'getWebhookInfo',{},fetcher);if(typeof webhook?.url!=='string')throw new TelegramError('telegram_response_uncertain');return {ok:true,bot,webhook_configured:webhook.url.length>0,pending_update_count:Number.isSafeInteger(webhook.pending_update_count)?webhook.pending_update_count:null,owner_access_restriction_verified:false,owner_access_restriction_note:'The documented access-settings method applies to a bot managed by another bot; this bot token alone does not establish that restriction.',poller_absence_verified:false};}
 const bindingFor=(db,userId)=>db.prepare('SELECT * FROM telegram_binding WHERE singleton = 1 AND user_id = ?').bind(userId).first();
+async function installationBinding(db, userId, bound, botId) {
+ if (!bound || bound.bot_id!==botId || !positive(bound.chat_id) || bound.chat_id!==bound.sender_id) return {};
+ if (await db.prepare('SELECT 1 FROM telegram_bridge_config WHERE singleton=1 AND user_id=?').bind(userId).first()) return {};
+ return {installation_binding:{verified_bot_id:botId,verified_owner_chat_id:bound.chat_id}};
+}
 const outboxFor=(db,userId)=>db.prepare('SELECT state, telegram_message_id, result_code FROM telegram_outbox WHERE singleton = 1 AND user_id = ?').bind(userId).first();
 const outcome=(row,replayed)=>({ok:row.state==='sent',status:row.state==='sending'?'ambiguous':row.state,telegram_message_id:row.telegram_message_id??null,code:row.result_code??null,replayed,automatic_retry_allowed:false});
 
@@ -73,7 +78,7 @@ export async function runTelegramTool(name,args,{db,userId,token,fetcher=fetch})
  if(!token)return fail('token_missing');
  token=token.trim();
  try{
-  if(name==='telegram_health'){const status=await health(token,fetcher);const bound=await bindingFor(db,userId);return {...status,chat_bound:!!bound,bound_bot_matches:bound?bound.bot_id===status.bot.id:null,send_outcome:await outboxFor(db,userId)};}
+  if(name==='telegram_health'){const status=await health(token,fetcher);const bound=await bindingFor(db,userId);return {...status,...await installationBinding(db,userId,bound,status.bot.id),chat_bound:!!bound,bound_bot_matches:bound?bound.bot_id===status.bot.id:null,send_outcome:await outboxFor(db,userId)};}
   if(name==='telegram_inspect_test'){
    if(await bindingFor(db,userId))return fail('chat_already_bound');
    const now=Math.floor(Date.now()/1000),holder=crypto.randomUUID();
@@ -100,10 +105,12 @@ export async function runTelegramTool(name,args,{db,userId,token,fetcher=fetch})
    const candidate=await db.prepare('SELECT * FROM telegram_candidates WHERE candidate_ref = ? AND user_id = ?').bind(args.candidate_ref,userId).first();
    const now=Math.floor(Date.now()/1000);
    if(!candidate||candidate.challenge_hash!==await sha256(args.challenge)||candidate.observed_at<now-900||candidate.message_date<now-900||candidate.chat_id!==candidate.sender_id)return fail('candidate_not_verified');
+   const bot=await botIdentity(token,fetcher);
+   if(bot.id!==candidate.bot_id)return fail('bot_identity_changed');
    const inserted=await db.prepare('INSERT OR IGNORE INTO telegram_binding (singleton, user_id, bot_id, chat_id, sender_id, message_id, update_id, candidate_ref, bound_at) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?)').bind(userId,candidate.bot_id,candidate.chat_id,candidate.sender_id,candidate.message_id,candidate.update_id,candidate.candidate_ref,now).run();
    const saved=await bindingFor(db,userId);
    if(saved?.candidate_ref!==candidate.candidate_ref)return fail('chat_already_bound');
-   return {ok:true,bound:true,replayed:Number(inserted.meta?.changes)!==1,sender:JSON.parse(candidate.sender_label),approved_test_reply:TEST_REPLY};
+   return {ok:true,bound:true,...await installationBinding(db,userId,saved,bot.id),replayed:Number(inserted.meta?.changes)!==1,sender:JSON.parse(candidate.sender_label),approved_test_reply:TEST_REPLY};
   }
   if(name==='telegram_send_test_reply'){
    const bound=await bindingFor(db,userId);if(!bound)return fail('chat_not_bound');

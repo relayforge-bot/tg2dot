@@ -4,8 +4,8 @@ export const ATTACHMENT_LIMIT_BYTES = 10_485_760;
 export function messageAttachment(message) {
   // These older overlapping media fields must not be misclassified as ordinary
   // documents/photos. Their captions can be added separately in a future change.
-  if (message.animation || message.live_photo || message.paid_media || message.video || message.video_note || message.sticker) return null;
-  const kinds = ['photo','document','voice','audio'].filter(k => message[k] !== undefined);
+  if (message.animation || message.live_photo || message.paid_media || message.sticker) return null;
+  const kinds = ['photo','document','voice','audio','video','video_note'].filter(k => message[k] !== undefined);
   if (kinds.length !== 1) return null;
   const kind = kinds[0]; let f = message[kind];
   if (kind === 'photo') {
@@ -15,6 +15,7 @@ export function messageAttachment(message) {
     f = (within.length ? within : candidates).slice().sort((a,b) => (Number(b.width) * Number(b.height) || 0) - (Number(a.width) * Number(a.height) || 0))[0];
   }
   if (!validFile(f)) return null;
+  if (kind === 'video_note' && number(f.length)) f = { ...f, width: f.length, height: f.length };
   const attachment = { kind, file_id: f.file_id };
   for (const [key, max] of [['file_unique_id',256],['file_name',256],['mime_type',128]]) if (typeof f[key] === 'string') attachment[key] = f[key].slice(0,max);
   for (const key of ['file_size','width','height','duration']) if (number(f[key])) attachment[key] = f[key];

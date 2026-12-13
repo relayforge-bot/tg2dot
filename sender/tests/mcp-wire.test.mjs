@@ -22,7 +22,7 @@ function ownerContext(){const env=database();env.sql.prepare('INSERT INTO probe_
 test('modern discovery and tool catalog satisfy the pinned MCP2 schemas',async()=>{
  for(const [method,name]of [['server/discover','DiscoverResult'],['tools/list','ListToolsResult']]){
   const response=await handleMcp(request(method),{});assert.equal(response.status,200);
-  const {result}=await response.json();assertSchema(name,result);assert.equal(result.ttlMs,0);assert.equal(result.cacheScope,'private');if(method==='server/discover')assert.equal(result.serverInfo.version,'1.0.0');
+  const {result}=await response.json();assertSchema(name,result);assert.equal(result.ttlMs,0);assert.equal(result.cacheScope,'private');if(method==='server/discover')assert.equal(result.serverInfo.version,'1.1.0');
  }
 });
 test('modern tools preserve business results while satisfying CallToolResult',async()=>{
@@ -45,7 +45,7 @@ test('event catalog and other modern success responses carry common Result field
 test('legacy initialization and tools keep their established wire format',async()=>{
  const env=ownerContext();
  const init=await (await handleMcp(request('initialize',{protocolVersion:'2025-06-18'},'legacy'),env)).json();
- assert.equal(init.result.protocolVersion,'2025-06-18');assert.equal(init.result.serverInfo.version,'1.0.0');assert.ok(!Object.hasOwn(init.result,'resultType'));
+ assert.equal(init.result.protocolVersion,'2025-06-18');assert.equal(init.result.serverInfo.version,'1.1.0');assert.ok(!Object.hasOwn(init.result,'resultType'));
  const catalog=await (await handleMcp(request('tools/list',{},'legacy'),env)).json();assert.deepEqual(Object.keys(catalog.result),['tools']);
  const status=await (await handleMcp(call('connector_status',{},'legacy'),env)).json();assert.ok(!Object.hasOwn(status.result,'resultType'));assert.equal(status.result.structuredContent.authenticated,true);
 });

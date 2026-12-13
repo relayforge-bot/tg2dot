@@ -34,3 +34,27 @@ test('lite status maps foreign owner to 403 and storage failure to redacted 503'
  assert.equal((await worker.fetch(req(),{DB:db})).status,403);
  const failed=await worker.fetch(req(),{});assert.equal(failed.status,503);assert.deepEqual(await failed.json(),{error:'storage_unavailable'});
 });
+test('private installation page hides another owner and never exposes runtime identities',async t=>{
+ const {database}=await import('./helpers/database.mjs');
+ const f=database();t.after(()=>f.sql.close());
+ const env={DB:f.DB,TELEGRAM_WEBHOOK_SECRET:'private-fixture-value'};
+ const req=()=>new Request('https://sender.example.invalid/',{headers:{'oai-authenticated-user-id':'account-test'}});
+ const page=await worker.fetch(req(),env),html=await page.text();
+ assert.equal(page.status,200);
+ assert.match(html,/Владелец Sender/);
+ assert.match(html,/aria-current="step"/);
+ assert.match(html,/name="viewport"/);
+ assert.match(page.headers.get('content-security-policy'),/style-src 'sha256-/);
+ assert.equal(page.headers.get('cache-control'),'no-store');
+ assert.doesNotMatch(html,/account-test|private-fixture-value|<script|<input|<form|https?:\/\//i);
+ f.sql.prepare('INSERT INTO probe_owner VALUES(1,?)').run('someone-else');
+ assert.equal((await worker.fetch(req(),env)).status,403);
+});
+test('private page maps only known state codes and never treats activation as a delivered message',async()=>{
+ const {renderHome}=await import('../worker/home.mjs');
+ for(const [phase,next_action,label] of [['active',null,'Проверьте обмен'],['native','telegram_serverless_native_migration.status','Сверьте журнал'],['receiver','arm_receiver','Активируйте приём']]){
+  const text=renderHome({install_state:{phase,next_action},owner_id:'secret-owner-id',serverless_native_revision:'<script>'});
+  assert.ok(text.includes(label));assert.doesNotMatch(text,/secret-owner-id|<script>/);
+ }
+ assert.doesNotMatch(renderHome({install_state:{phase:'unknown',next_action:'<script>'}}),/<script>/);
+});

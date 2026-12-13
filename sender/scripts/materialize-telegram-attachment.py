@@ -13,7 +13,7 @@ LIMIT = 10 * 1024 * 1024
 # Base64 is 4 bytes per three input bytes, plus bounded JSON metadata.
 BASE64_LIMIT = 4 * ((LIMIT + 2) // 3)
 ENVELOPE_LIMIT = BASE64_LIMIT + 16_384
-EXTENSIONS = {"text/plain": ".txt", "application/pdf": ".pdf", "application/zip": ".zip", "audio/ogg": ".ogg", "audio/wav": ".wav", "audio/mpeg": ".mp3", "audio/mp4": ".m4a", "audio/flac": ".flac", "audio/webm": ".webm", "image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp", "image/gif": ".gif"}
+EXTENSIONS = {"video/mp4": ".mp4", "video/webm": ".webm", "text/plain": ".txt", "application/pdf": ".pdf", "application/zip": ".zip", "audio/ogg": ".ogg", "audio/wav": ".wav", "audio/mpeg": ".mp3", "audio/mp4": ".m4a", "audio/flac": ".flac", "audio/webm": ".webm", "image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp", "image/gif": ".gif"}
 
 
 def main():

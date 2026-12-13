@@ -32,7 +32,7 @@ const reply=result=>Response.json({ok:true,result});
 /** All effects are local SQLite and local Worker functions. Native code is
  * evaluated in a new VM for EACH management invocation, with no Node/timers. */
 export async function recoveryFixture(t,{revision=1,loseFirstAck=false,holdFirstPost=false,callbackStatus=204,photoDurationMs=0}={}){
- let now=Math.floor(Date.now()/1000)*1000,loseAck=loseFirstAck,postHeld=holdFirstPost,beforeNativeRun=null,statusTransform=null;
+ let now=Math.floor(Date.now()/1000)*1000,loseAck=loseFirstAck,loseStatus=loseFirstAck,postHeld=holdFirstPost,beforeNativeRun=null,statusTransform=null;
  let enteredResolve,releaseResolve;
  const entered=new Promise(r=>{enteredResolve=r;}),held=new Promise(r=>{releaseResolve=r;});
  const directory=mkdtempSync(join(tmpdir(),'telegram-recovery-chain-'));
@@ -57,7 +57,7 @@ export async function recoveryFixture(t,{revision=1,loseFirstAck=false,holdFirst
  const nativeDb={async get(q,p={}){return nativeSql.prepare(q).get(p)??null;},async all(q,p={}){return nativeSql.prepare(q).all(p);},async run(q,p={}){if(beforeNativeRun)await beforeNativeRun(q,p);const r=nativeSql.prepare(q).run(p);return {rowsAffected:Number(r.changes),rows:[],lastInsertRowid:Number(r.lastInsertRowid)};}};
  const api={async getMe(){return {id:binding.bot_id,is_bot:true};},async sendMessage(){throw Error('A recovery test must not send Telegram messages');}};
  const nativeFetch=async(url,request)=>{
-  if(url.endsWith('/delivery-status')){const p=JSON.parse(request.body);statusReads.push(p.update_id);let response=await handleDeliveryStatus(new Request(url,request),receiverEnv,events);if(statusTransform){const raw=JSON.stringify(statusTransform(await response.json()));response=new Response(raw,{headers:{'content-type':'application/json','X-Dot-Delivery-Status':createHmac('sha256',relayKey).update('dot-serverless-delivery-status-ack-v1.'+raw).digest('hex')}});}Object.defineProperty(response,'url',{value:url});return response;}
+  if(url.endsWith('/delivery-status')){const p=JSON.parse(request.body);statusReads.push(p.update_id);if(loseStatus){loseStatus=false;throw Error('simulated loss of first signed status');}let response=await handleDeliveryStatus(new Request(url,request),receiverEnv,events);if(statusTransform){const raw=JSON.stringify(statusTransform(await response.json()));response=new Response(raw,{headers:{'content-type':'application/json','X-Dot-Delivery-Status':createHmac('sha256',relayKey).update('dot-serverless-delivery-status-ack-v1.'+raw).digest('hex')}});}Object.defineProperty(response,'url',{value:url});return response;}
   assert.equal(url,relayUrl);assert.equal(request.redirect,'error');const envelope=JSON.parse(request.body);posts.push(envelope.update.update_id);
   assert.equal(request.headers['X-Dot-Relay-Signature'],createHmac('sha256',relayKey).update('dot-serverless-relay-v'+envelope.v+'.'+request.body).digest('hex'));
   if(postHeld){postHeld=false;enteredResolve();await held;}

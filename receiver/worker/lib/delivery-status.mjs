@@ -44,7 +44,7 @@ export async function handleDeliveryStatus(request,env,{now=Date.now}={}){
    if(s.state==='accepted'){state='accepted';reason='accepted';}
    else if(s.state==='sending'){state=s.lease_expires>now()?'in_flight':'ambiguous';reason=state==='in_flight'?'receiver_busy':'callback_outcome_uncertain';retry_after_ms=state==='in_flight'?1000:0;}
    else if(['callback_network_uncertain','delivery_outcome_uncertain'].includes(s.result_code)){state='ambiguous';reason='callback_outcome_uncertain';}
-   else if(s.state==='pending'&&(s.attempts===0||s.http_status===429||s.http_status>=500)&&s.attempts<24){state='retryable';reason='retryable';retry_after_ms=Math.max(0,Math.min(300000,(s.next_attempt_at??0)-now()));}
+   else if(s.state==='pending'&&(s.attempts===0||s.http_status===429||s.http_status>=500)&&s.attempts<24){state='retryable';reason='retryable';retry_after_ms=Math.max(0,Math.min(86_400_000,(s.next_attempt_at??0)-now()));}
    else {state='blocked';reason=s.attempts>=24?'attempt_limit':'callback_permanent_failure';}
   }
   const body=JSON.stringify({v:1,relay_version:p.relay_version,update_id:p.update_id,payload_sha256:p.payload_sha256,nonce:p.nonce,issued_at:Math.floor(now()/1000),state,reason,retry_after_ms});

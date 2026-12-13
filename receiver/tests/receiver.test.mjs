@@ -139,7 +139,7 @@ test('owner-forwarded text preserves untrusted origin and bounded quote context 
   assert.ok(calls.every(u => u === 'https://callback.example.com/receiver'));
   assert.equal(calls.length, 2);
 });
-test('verified photos documents voice and audio retain captions and issue file-specific receipts', async t => {
+test('verified photos documents voice audio and videos retain captions and issue file-specific receipts', async t => {
   const { env, sql } = await ownerEnv();
   const previous = Object.getOwnPropertyDescriptor(globalThis, 'Cloudflare');
   Object.defineProperty(globalThis, 'Cloudflare', { value: { compatibilityFlags: { global_fetch_strictly_public: true } }, configurable: true });
@@ -148,7 +148,7 @@ test('verified photos documents voice and audio retain captions and issue file-s
   const fetcher = async (_url, options) => { const b = JSON.parse(options.body); calls.push(b); return b.type === 'verification' ? Response.json({ challenge: b.challenge }) : new Response(null, { status: 204 }); };
   await handleMcp(rpc('events/subscribe', { name: 'telegram.message', arguments: {}, delivery: { mode: 'webhook', url: 'https://callback.example.com/receiver', secret: 'whsec_' + Buffer.alloc(32, 17).toString('base64') } }, 'new-site-owner'), env, { events: { fetcher, now } });
   await handleMcp(rpc('tools/call', { name: 'arm_receiver', arguments: { activate_approved: true } }, 'new-site-owner'), env, { events: { now } });
-  for (const [index, kind] of ['photo','document','voice','audio'].entries()) {
+  for (const [index, kind] of ['photo','document','voice','audio','video','video_note'].entries()) {
     const message = { ...update(31 + index).message, caption: 'Caption from the owner', caption_entities: [{ type: 'bold', offset: 0, length: 7 }], media_group_id: 'fixture_album', forward_origin: { type: 'hidden_user', sender_user_name: 'External author' } }; delete message.text;
     const file = { file_id: 'fixture_file_' + kind, file_unique_id: 'unique_' + kind, file_size: 100, file_name: 'file.txt', mime_type: kind === 'voice' ? 'audio/ogg' : 'text/plain', duration: 3, width: 100, height: 100 };
     message[kind] = kind === 'photo' ? [{ ...file, file_id: 'small_photo', width: 20, height: 20 }, file] : file;

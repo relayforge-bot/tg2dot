@@ -62,7 +62,7 @@ export function installState(status, receiver, candidate) {
   if (!status.serverless_management_verified) return state('native', 'telegram_serverless_maintenance.inspect_runtime');
   const native = status.serverless_native_phase;
   switch (native) {
-    case 'not_started': return state('native', 'telegram_serverless_native_migration.prepare');
+    case 'not_started': return state('native', 'telegram_serverless_native_migration.install');
     case 'prepared': return state('native', 'telegram_serverless_native_migration.deploy');
     case 'deployed': return state('native', 'telegram_serverless_native_migration.activate');
     case 'active': return state('active', null);

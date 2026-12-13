@@ -162,3 +162,19 @@ test('locally bundled Worker serializes two concurrent 10MiB MCP resources witho
  assert.equal(f.calls.length,4);
  t.diagnostic(JSON.stringify({synthetic_only:true,concurrent_reads:2,response_json_bytes:results,elapsed_ms:Math.round(performance.now()-start),rss_before:before.rss,rss_after:after.rss,heap_used_before:before.heapUsed,heap_used_after:after.heapUsed,max_rss_kib:process.resourceUsage().maxRSS}));
 });
+
+test('verified video and video notes download as bounded resources, never as a disguised image', async t => {
+  for (const kind of ['video','video_note']) {
+    const bytes = Buffer.from('000000186674797069736f6d0000020069736f6d6d703432', 'hex');
+    const f = fixture(t, { bytes });
+    const proof = receipt({ kind, mime_type: 'video/mp4', duration: 2, file_size: bytes.length });
+    const r = (await f.call(proof)).body.result;
+    assert.equal(r.structuredContent.kind, kind);
+    assert.equal(r.content[1].resource.mimeType, 'video/mp4');
+    assert.equal(r.content[1].resource.blob, bytes.toString('base64'));
+    const bad = fixture(t, { bytes: Buffer.alloc(bytes.length) });
+    assert.equal((await bad.call(proof)).body.result.structuredContent.code, 'attachment_mime_mismatch');
+    assert.equal((await f.call(receipt({ kind, file_size: 10485761 }))).body.result.structuredContent.code, 'attachment_too_large');
+    assert.equal(f.calls.length, 2);
+  }
+});

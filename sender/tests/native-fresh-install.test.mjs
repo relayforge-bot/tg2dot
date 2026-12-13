@@ -59,6 +59,7 @@ function fixture(t,{readiness={},badSignature=false,respond,freshDb=false}={}){
   const body=init.body?JSON.parse(init.body):undefined;calls.push({url,init,body});if(respond){const result=await respond(url,init,body,{get revision(){return revision;},set revision(value){revision=value;},get modules(){return modules;},set modules(value){modules=value;}});if(result!==undefined)return result;}
   if(url.endsWith('/bridge/serverless/ready')){const raw=JSON.stringify({v:1,ready:true,bot_id:9001,chat_id:101,sender_id:101,accept_after:cutoff,relay_enabled:true,subscription_active:true,nonce:body.nonce,...readiness});return new Response(raw,{headers:{'content-type':'application/json','X-Dot-Serverless-Readiness':badSignature?'0'.repeat(64):createHmac('sha256',secret).update('dot-serverless-readiness-v1.'+raw).digest('hex')}});}
   if(url.endsWith('/bridge/serverless/ux-ready')){const raw=JSON.stringify({v:2,ready:true,bot_id:9001,chat_id:101,sender_id:101,accept_after:cutoff,relay_enabled:true,subscription_active:true,schema_version:2,catalog_version:2,relay_version:2,receipt_version:2,nonce:body.nonce,...readiness});return new Response(raw,{headers:{'X-Dot-Serverless-Ux-Readiness':badSignature?'0'.repeat(64):createHmac('sha256',secret).update('dot-serverless-ux-readiness-v2.'+raw).digest('hex')}});}
+  if(url.endsWith('/manage/tasks'))return envelope({in_sync:true,queue:{pending:0,running:0},schedules:{}});
   if(url.endsWith('/manage/get'))return envelope({revision,canonical_modules:modules});
   if(url.endsWith('/manage/deploy')){revision=1;modules=structuredClone(body.changed_sources);return envelope({revision,canonical_modules:modules});}
   if(url.endsWith('/manage/webhook/sync')){synced=true;return envelope({in_sync:true});}
@@ -193,4 +194,75 @@ test('activation requires the deployed callback handler and Telegram subscriptio
  assert.ok(deployment.body.changed_sources['handlers/callback_query'].includes('createApprovalHandler'));
  assert.equal((await f.call('activate')).ok,false);
  assert.equal(f.sql.prepare('SELECT phase FROM telegram_serverless_native_migration').get().phase,'uncertain');
+});
+
+test('one confirmed install reaches revision 1 and replay only verifies the live profile',async t=>{
+ const f=fixture(t);
+ const result=await f.call('install');
+ assert.equal(result.ok,true,JSON.stringify(result));
+ assert.deepEqual(result.completed,['prepare','deploy','activate']);
+ assert.equal(result.phase,'active');assert.equal(result.revision,1);
+ assert.equal(result.automatic_retry_allowed,false);
+ const repeated=await f.call('install');
+ assert.equal(repeated.replayed,true);
+ for(const suffix of ['/manage/deploy','/manage/webhook/sync']){
+  assert.equal(f.calls.filter(c=>c.url.endsWith(suffix)).length,1);
+ }
+ assert.equal(f.calls.filter(c=>c.body?.args?.operation==='activate_rich_only').length,1);
+});
+test('install resumes only from a known checkpoint, never from a paused or uncertain state',async t=>{
+ for(const start of ['prepared','deployed']){
+  const f=fixture(t);
+  await f.call('prepare');
+  if(start==='deployed')await f.call('deploy');
+  const r=await f.call('install');
+  assert.deepEqual(r.completed,start==='deployed'?['activate']:['deploy','activate']);
+  assert.equal(r.phase,'active');
+  assert.equal(f.calls.filter(c=>c.url.endsWith('/manage/deploy')).length,1);
+  await f.call('pause');
+  const before=f.calls.length;
+  assert.equal((await f.call('install')).code,'native_install_requires_inspection');
+  assert.equal(f.calls.length,before);
+ }
+ const f=fixture(t,{respond:url=>{if(url.endsWith('/manage/deploy'))throw Error('lost response');}});
+ const failed=await f.call('install');
+ assert.equal(failed.ok,false);assert.equal(failed.phase,'uncertain');
+ assert.equal(failed.stopped_at,'deploy');assert.deepEqual(failed.completed,['prepare']);
+ assert.equal(f.calls.some(c=>c.url.endsWith('/manage/webhook/sync')),false);
+ const before=f.calls.length;
+ assert.equal((await f.call('install')).code,'native_install_requires_inspection');
+ assert.equal(f.calls.length,before);
+});
+test('combined install preserves management verification, source pin, empty project and signed readiness',async t=>{
+ const f=fixture(t);
+ assert.equal((await f.call('install',{token:'app123:another_token'})).code,'native_management_verification_required');
+ assert.equal((await f.call('install',{nativeSources:{...sources,'lib/other':'other'}})).code,'native_source_bundle_not_reviewed');
+ assert.equal(f.calls.length,0);
+ f.setProject(1,{});
+ assert.equal((await f.call('install')).code,'native_project_not_empty');
+ const bad=fixture(t,{badSignature:true});
+ assert.equal((await bad.call('install')).code,'native_receiver_readiness_invalid');
+ assert.equal(bad.calls.some(c=>c.url.endsWith('/manage/run')),false);
+});
+
+test('fresh install requires Telegram tasks in this environment, never takes over existing work',async t=>{
+ const clean={in_sync:true,queue:{pending:0,running:0},schedules:{}};
+ for(const [changed,code] of [[{in_sync:false},'native_tasks_not_in_sync'],[{in_sync:null},'native_tasks_unverified'],
+    [{queue:{pending:1,running:0}},'native_tasks_not_empty'],[{schedules:{foreign:{}}},'native_tasks_not_empty']]){
+  const f=fixture(t,{respond:url=>url.endsWith('/manage/tasks')?envelope({...clean,...changed}):undefined});
+  const result=await f.call('install');
+  assert.equal(result.code,code);assert.equal(result.stopped_at,'prepare');
+  assert.ok(f.calls.every(c=>c.init.method==='GET'));
+ }
+});
+test('task status is aggregate only and environment drift stops activation before mutations',async t=>{
+ let drift=false;
+ const f=fixture(t,{respond:url=>url.endsWith('/manage/tasks')?envelope({in_sync:!drift,queue:{pending:0,running:0},schedules:{},private:token}):undefined});
+ await f.call('prepare');await f.call('deploy');drift=true;
+ const result=await f.call('install');assert.equal(result.code,'native_tasks_not_in_sync');
+ assert.equal(f.calls.some(c=>c.url.endsWith('/manage/webhook/sync')),false);
+ const status=await f.call('status');
+ assert.deepEqual(status.tasks,{available:true,in_sync:false,pending:0,running:0,schedules:0});
+ assert.ok(!JSON.stringify(status).includes(token));
+ assert.equal(f.calls.some(c=>c.url.endsWith('/manage/tasks/sync')),false);
 });

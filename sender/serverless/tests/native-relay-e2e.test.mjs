@@ -30,7 +30,7 @@ const hash = text => createHash('sha256').update(text).digest('hex');
 const source = name => readFileSync(new URL('../tgcloud/' + name + '.js', import.meta.url), 'utf8');
 const clone = value => JSON.parse(JSON.stringify(value));
 
-async function fixture(t, { loseFirstAck = false, initialCallbackStatus = 204, ux = false } = {}) {
+async function fixture(t, { loseFirstAck = false, loseFirstStatus = false, initialCallbackStatus = 204, ux = false, taskRefused = false } = {}) {
   let callbackStatus = initialCallbackStatus;
   let now = Math.floor(Date.now() / 1000) * 1000;
   const directory = mkdtempSync(join(tmpdir(), 'native-relay-e2e-'));
@@ -70,11 +70,13 @@ async function fixture(t, { loseFirstAck = false, initialCallbackStatus = 204, u
     async run(query, params = {}) { const result = nativeSql.prepare(query).run(params); return { rowsAffected: Number(result.changes), rows: [], lastInsertRowid: Number(result.lastInsertRowid) }; },
   };
   const api = {
+    async editMessageText(params) { apiCalls.push({method:'editMessageText',params:clone(params)}); return true; },
+    async answerCallbackQuery(params) { apiCalls.push({method:'answerCallbackQuery',params:clone(params)}); return true; },
     async getMe() { apiCalls.push({ method: 'getMe' }); return { id: binding.bot_id, is_bot: true }; },
-    async sendMessage(params) { apiCalls.push({ method: 'sendMessage', params: clone(params) }); return { message_id: 9001, chat: { id: binding.chat_id, type: 'private' }, text: params.text, ...(params.message_thread_id?{message_thread_id:params.message_thread_id}:{}),...(params.reply_markup?{date:now/1000,from:{id:binding.bot_id,is_bot:true},reply_markup:params.reply_markup}:{}) }; },
+    async sendMessage(params) { apiCalls.push({ method: 'sendMessage', params: clone(params) }); return { message_id: 9001, date: Math.floor(now/1000), chat: { id: binding.chat_id, type: 'private' }, text: params.text, ...(params.message_thread_id?{message_thread_id:params.message_thread_id}:{}),...(params.reply_markup?{date:now/1000,from:{id:binding.bot_id,is_bot:true},reply_markup:params.reply_markup}:{}) }; },
   };
   const relayFetch = async (url, request) => {
-    if(url.endsWith('/delivery-status')){const response=await handleDeliveryStatus(new Request(url,request),receiverEnv(),events);Object.defineProperty(response,'url',{value:url});return response;}
+    if(url.endsWith('/delivery-status')){if(loseFirstStatus){loseFirstStatus=false; throw Error('synthetic status loss');}const response=await handleDeliveryStatus(new Request(url,request),receiverEnv(),events);Object.defineProperty(response,'url',{value:url});return response;}
     assert.equal(url, relayUrl); assert.equal(request.method, 'POST'); assert.equal(request.redirect, 'error');
     const envelope = JSON.parse(request.body);
     assert.equal(request.headers['X-Dot-Relay-Signature'], createHmac('sha256', relayKey).update('dot-serverless-relay-v'+envelope.v+'.' + request.body).digest('hex'));
@@ -99,7 +101,13 @@ async function fixture(t, { loseFirstAck = false, initialCallbackStatus = 204, u
   class Clock extends Date { static now() { return now; } }
   class BotApiError extends Error {}
   const context = vm.createContext({ Date: Clock });
-  const sdk = new vm.SyntheticModule(['db', 'api', 'fetch', 'BotApiError'], function () {
+  const wakes = [];
+  const sdk = new vm.SyntheticModule(['db', 'api', 'fetch', 'BotApiError', 'tasks'], function () {
+    this.setExport('tasks', { async enqueue(name, input, {delay}) {
+      if (taskRefused) throw Error('TASK_NOT_FOUND');
+      const at = Math.floor(now / 1000);
+      wakes.push({input:clone(input), ctx:{task:{name, enqueued_at:at, run_at:at+delay}}});
+    }});
     this.setExport('db', nativeDb); this.setExport('api', api); this.setExport('fetch', relayFetch); this.setExport('BotApiError', BotApiError);
   }, { context, identifier: 'sdk' });
   const modules = new Map([['sdk', sdk]]);
@@ -109,7 +117,7 @@ async function fixture(t, { loseFirstAck = false, initialCallbackStatus = 204, u
     return loaded;
   }
   const entries = {};
-  for (const name of ['endpoints/dotInitialize', 'endpoints/dotSetEnabled', 'endpoints/dotIngress', 'endpoints/dotRelay', 'handlers/message', 'endpoints/dotBridge', 'endpoints/dotInitializeUx']) {
+  for (const name of ['endpoints/dotInitialize', 'endpoints/dotSetEnabled', 'endpoints/dotIngress', 'endpoints/dotRelay', 'handlers/message', 'handlers/callback_query', 'tasks/dotRecover', 'endpoints/dotBridge', 'endpoints/dotInitializeUx']) {
     const loaded = await load(name); if(loaded.status==='unlinked')await loaded.link((specifier, importer) => specifier === 'sdk' ? sdk : load(new URL(specifier, 'file:///' + importer.identifier + '.js').pathname.slice(1, -3))); await loaded.evaluate(); entries[name] = loaded.namespace.default;
   }
   assert.equal(vm.runInContext('typeof crypto+":"+typeof Buffer+":"+typeof TextEncoder+":"+typeof TextDecoder+":"+typeof process+":"+typeof setTimeout', context), 'undefined:undefined:undefined:undefined:undefined:undefined');
@@ -123,11 +131,15 @@ async function fixture(t, { loseFirstAck = false, initialCallbackStatus = 204, u
   assert.equal((await relay('enable')).ok, true);
   if(ux){assert.equal((await entries['endpoints/dotInitializeUx']({},management)).ok,true);nativeSql.prepare('UPDATE dot_bridge_ux_config SET enabled=1,topic_activation_at=?').run(now/1000);}
   return {
-    nativeSql, callbacks, deliveries, apiCalls, entries, relay, events, receiverEnv,
+    nativeSql, callbacks, deliveries, apiCalls, entries, relay, events, receiverEnv, wakes,
+    wake(job=wakes.shift()) {
+      now=Math.max(now,job.ctx.task.run_at*1000);
+      return entries['tasks/dotRecover'](clone(job.input),clone(job.ctx));
+    },
     get receiver() { return receiver; }, now: () => now, tick: ms => { now += ms; },
     setCallbackStatus: status => { callbackStatus = status; },
     reopenReceiver() { receiver.sql.close(); receiver = receiverDatabase(receiverPath, false); },
-    read: event_id => readBridgeMessage({ event_id }, receiverContext()),
+    read: (event_id, options) => readBridgeMessage({ event_id, ...options }, receiverContext()),
     update: id => ({ update_id: id, message: { message_id: id + 100, date: now / 1000, from: { id: binding.sender_id, is_bot: false }, chat: { id: binding.chat_id, type: 'private' }, text: 'Привет 👀' } }),
     handle: value => entries['handlers/message'](value.message, { update: value }),
   };
@@ -162,8 +174,16 @@ async function replyThroughSender(t, f, receipt, {version=1,messageId=201,thread
     token: '100000002:fixture_only_bot_token', secret, receiverUrl, runtime, now: f.now,
     fetcher: async () => assert.fail('No legacy Telegram HTTP request is permitted'),
   });
-  assert.equal((await call(args)).status, 'sent');
-  assert.equal((await call(args)).replayed, true);
+  const first = await call(args);
+  assert.equal(first.status, 'sent');
+  const proof = verifyReceipt(receipt, 'telegram-bridge-receipt-v'+version+'.');
+  assert.deepEqual(first.delivery_timing, {scope:'telegram_message_dates',elapsed_s:Math.floor(f.now()/1000)-proof.message_date,
+    resolution_ms:1000,client_visibility_measured:false});
+  assert.equal(first.timing.scope,'sender_tool_only');
+  assert.equal(first.telegram_sent_at_s,undefined);
+  const replay = await call(args);
+  assert.equal(replay.replayed, true);
+  assert.equal(replay.delivery_timing,undefined);
   assert.equal(runtimeRequests.length, version===2?2:1);
   assert.deepEqual(runtimeRequests.map(r=>r.args.operation),version===2?['resolve_ux_payload','reply']:['reply']);
   assert.deepEqual(runtimeRequests[0].ctx.receipt_proof, verifyReceipt(receipt, 'telegram-bridge-receipt-v'+version+'.'));
@@ -202,7 +222,7 @@ test('actual native SDK handler → Receiver callback → signed ACK preserves m
 });
 
 test('lost real Receiver ACK leaves native pending; retry after SQLite reopen keeps one durable event and one callback', async t => {
-  const f = await fixture(t, { loseFirstAck: true }), value = f.update(102);
+  const f = await fixture(t, { loseFirstAck: true, loseFirstStatus: true }), value = f.update(102);
   const first = await f.handle(value);
   assert.equal(first.queued, true); assert.equal(first.delivery.failed_count, 1);
   assert.equal(f.nativeSql.prepare('SELECT state FROM dot_bridge_inbox').get().state, 'pending');
@@ -246,7 +266,7 @@ test('permanent callback failure blocks its known General scope without a later 
 
 
 test('actual codec-free native VM preserves verified topic through queue, renewed relay, Receiver durable receipt and Sender adapter reply',async t=>{
- const f=await fixture(t,{ux:true,loseFirstAck:true}),created=f.update(90);
+ const f=await fixture(t,{ux:true,loseFirstAck:true,loseFirstStatus:true}),created=f.update(90);
  delete created.message.text;Object.assign(created.message,{message_thread_id:7,is_topic_message:true,forum_topic_created:{name:'Display only'}});
  assert.equal((await f.handle(created)).handled,true);
  const value=f.update(101);Object.assign(value.message,{message_thread_id:7,is_topic_message:true});
@@ -272,7 +292,7 @@ test('native5 bounded recovery retries known HTTP503 with same identity and full
 });
 
 test('tg2dot offline demo', async t => {
-  const f = await fixture(t, { ux: true, loseFirstAck: true });
+  const f = await fixture(t, { ux: true, loseFirstAck: true, loseFirstStatus: true });
   const inTopic = (id, text) => {
     const value = f.update(id);
     Object.assign(value.message, { message_thread_id: 7, is_topic_message: true, text });
@@ -305,14 +325,16 @@ test('tg2dot offline demo', async t => {
   t.diagnostic('03  Очередь     /status показывает сверку. /drain не отправляет копию.');
 
   f.reopenReceiver();
-  assert.equal((await f.relay('drain')).accepted_count, 1);
+  assert.equal(f.wakes.length, 1);
+  await f.wake();
+  assert.equal(f.nativeSql.prepare('SELECT phase FROM dot_bridge_delivery').get().phase, 'accepted');
   assert.equal(f.deliveries.length, 1);
   assert.equal(f.callbacks.length, 1);
   const read = await f.read(body.data.event_id);
   assert.equal(read.text, question);
   assert.equal(read.context.topic.topic_brief, brief);
   assert.deepEqual(read.route, { kind: 'topic', thread_id: 7 });
-  t.diagnostic('04  Relay       После перезапуска подпись проверена. Событие одно.');
+  t.diagnostic('04  Tasks       После перезапуска фоновая задача проверила подпись. Событие одно.');
   t.diagnostic('05  Вопрос      ' + question);
 
   const text = 'Выходите в 18:00. Будете на вокзале в 18:25.';
@@ -321,4 +343,315 @@ test('tg2dot offline demo', async t => {
   assert.ok(sent().every(call => call.message_thread_id === 7));
   t.diagnostic('06  Ответ       ' + text);
   t.diagnostic('07  Sender      Повторный вызов вернул прежний результат. В теме один ответ.');
+});
+
+test('album read uses the exact event, verified topic and active subscription, preserving signed media', async t => {
+  const f = await fixture(t, { ux: true });
+  const media = async (id, thread, kind, group = 'album-1') => {
+    const item = f.update(id);
+    delete item.message.text;
+    const file = { file_id: 'private_' + id, file_unique_id: 'file_' + id, file_size: 42, width: 60, height: 90 };
+    Object.assign(item.message, { message_thread_id: thread, is_topic_message: true, media_group_id: group,
+      caption: 'part ' + id, [kind]: kind === 'photo' ? [file] : { ...file, duration: 3 } });
+    assert.equal((await f.handle(item)).ok, true);
+  };
+  await media(10, 7, 'photo');
+  await media(11, 8, 'photo');
+  await media(12, 7, 'document', 'album-2');
+  await media(13, 7, 'video');
+  const event = f.callbacks[0].body.data.event_id;
+  const single = await f.read(event);
+  assert.equal(single.album, undefined);
+  const grouped = await f.read(event, { include_album: true });
+  assert.equal(grouped.receipt, single.receipt);
+  assert.equal(grouped.album.may_grow, true);
+  assert.deepEqual(grouped.album.items.map(x => x.type), ['photo', 'video']);
+  for (const [i, part] of grouped.album.items.entries()) {
+    const sibling = await f.read(part.event_id);
+    assert.equal(sibling.route.thread_id, 7);
+    assert.equal(part.text, 'part ' + [10, 13][i]);
+    assert.deepEqual(part.attachments, sibling.attachments);
+    assert.equal(part.receipt, sibling.receipt);
+    assert.equal(verifyReceipt(part.receipt, 'telegram-bridge-receipt-v2.').route.thread_id, 7);
+    assert.equal(verifyReceipt(part.attachments[0].attachment_receipt, 'telegram-attachment-receipt-v1.').attachment.kind, part.type);
+  }
+  assert.equal((await f.read(event, { include_album: true, thread_id: 8 })).ok, false);
+  await media(14, 7, 'photo');
+  assert.equal((await f.read(event, { include_album: true })).album.items.length, 3);
+  assert.equal(f.callbacks.length, 5);
+  f.receiver.sql.exec("UPDATE telegram_updates SET subscription_id='other' WHERE update_id=14");
+  f.receiver.sql.exec("UPDATE telegram_updates SET state='failed' WHERE update_id=13");
+  assert.equal((await f.read(event, { include_album: true })).album.items.length, 1);
+  f.receiver.sql.exec("UPDATE receiver_subscription SET state='inactive'");
+  assert.equal((await f.read(event, { include_album: true })).ok, false);
+});
+
+test('real SDK menu navigates in place, isolates approval callbacks and refuses stale or foreign clicks', async t => {
+  const f = await fixture(t, { ux: true });
+  const u = f.update(80);
+  Object.assign(u.message, { text: '/help', message_thread_id: 7, is_topic_message: true });
+  assert.equal((await f.handle(u)).ok, true);
+  const params = f.apiCalls.find(call => call.method === 'sendMessage').params;
+  const keys = params.reply_markup.inline_keyboard[0];
+  assert.equal(keys.length, 3);
+  assert.equal(keys[2].style, 'primary');
+  assert.ok(keys.every(button => button.callback_data.length <= 64));
+  assert.equal(params.reply_parameters.message_id, u.message.message_id);
+  assert.equal(params.reply_parameters.allow_sending_without_reply, false);
+  const message = { ...params, message_id: 901, date: u.message.date, chat: u.message.chat,
+    from: { id: binding.bot_id, is_bot: true }, reply_to_message: u.message };
+  const click = (button, change = () => {}) => {
+    const q = clone({ id: 'fixture', from: u.message.from, message, data: keys[button].callback_data });
+    change(q);
+    return f.entries['handlers/callback_query'](clone(q), { update: { update_id: 81, callback_query: q } });
+  };
+  for (const change of [q=>q.from.id++, q=>q.message.chat.id++, q=>q.message.message_thread_id++,
+    q=>q.message.reply_to_message.message_id++, q=>q.message.reply_to_message.text='/drain',
+    q=>q.message.forward_origin={}, q=>q.message.from.id++, q=>q.data=q.data.replace('m1.q.', 'm1.t.'),
+    q=>q.data=q.data.replace('m1.', 'a1.'), q=>q.message.reply_markup={inline_keyboard:[]}]) {
+    assert.equal((await click(0, change)).ok, false);
+  }
+  const edits = () => f.apiCalls.filter(c => c.method==='editMessageText').map(c => c.params);
+  assert.equal(edits().length, 0);
+  assert.equal((await click(0)).ok, true);
+  assert.match(edits()[0].text, /В очереди: 0/);
+  assert.equal(edits()[0].message_id, 901);
+  assert.equal(edits()[0].chat_id, binding.chat_id);
+  assert.equal((await click(1)).ok, true);
+  assert.match(edits()[1].text, /\/brief/);
+  assert.equal((await click(2)).ok, true);
+  assert.equal(edits().length, 2);
+  f.nativeSql.exec("UPDATE dot_bridge_topics SET state='closed'");
+  assert.equal((await click(0)).ok, false);
+  f.nativeSql.exec("UPDATE dot_bridge_topics SET state='open'");
+  f.tick(900000);
+  assert.equal((await click(0)).ok, false);
+  assert.equal(edits().length, 2);
+  assert.equal(f.apiCalls.filter(c => c.method==='sendMessage').length, 1);
+  assert.equal(f.callbacks.length, 0);
+  assert.equal(f.deliveries.length, 0);
+});
+
+test('one immediate signed observation settles a lost relay ACK without a new message or scheduler', async t => {
+  for (const ux of [false, true]) {
+    const f = await fixture(t, { ux, loseFirstAck: true });
+    const u = f.update(301);
+    if (ux) Object.assign(u.message, { is_topic_message: true, message_thread_id: 8 });
+    const first = await f.handle(u);
+    assert.equal(first.queued, false);
+    assert.equal(first.delivery.accepted_count, 1);
+    assert.equal((await f.handle(u)).replayed, true);
+    assert.equal(f.callbacks.length, 1);
+    assert.equal(f.deliveries.length, 1);
+    assert.equal(f.nativeSql.prepare('SELECT attempts FROM dot_bridge_delivery').get().attempts, 1);
+  }
+});
+
+test('Receiver tolerates one 429 or 503 outside its lease and preserves callback identity', async t => {
+  for (const status of [429,503]) {
+    const f = await fixture(t, { initialCallbackStatus: status });
+    let pauses = 0;
+    f.events.pause = async ms => {
+      assert.equal(ms, 1000);
+      assert.equal(f.receiver.sql.prepare('SELECT count(*) n FROM receiver_lease').get().n, 0);
+      pauses++;
+      f.tick(ms);
+      f.setCallbackStatus(204);
+    };
+    const result = await f.handle(f.update(1001));
+    assert.equal(result.queued, false);
+    assert.equal(pauses, 1);
+    assert.equal(f.deliveries.length, 1);
+    assert.equal(f.callbacks.length, 2);
+    assert.equal(f.callbacks[0].raw, f.callbacks[1].raw);
+    assert.equal(f.receiver.sql.prepare('SELECT attempts FROM telegram_updates').get().attempts, 2);
+  }
+});
+
+test('automatic retry respects Retry-After and never retries an ambiguous or permanent outcome', async t => {
+  for (const fault of ['uncertain','permanent','retry-after','repeated','inactive','provenance']) {
+    const f = await fixture(t);
+    let calls = 0, pauses = 0;
+    f.events.fetcher = async () => {
+      calls++;
+      if (fault === 'uncertain') throw Error('network');
+      return new Response(null, { status: fault === 'permanent' ? 400 : 503,
+        headers: fault === 'retry-after' ? {'Retry-After':'30'} : {} });
+    };
+    f.events.pause = async ms => {
+      pauses++;
+      f.tick(ms);
+      if (fault === 'inactive') f.receiver.sql.exec("UPDATE receiver_subscription SET state='closed'");
+      if (fault === 'provenance') f.receiver.sql.exec('DELETE FROM telegram_relay_provenance');
+    };
+    const result = await f.handle(f.update(1201));
+    assert.equal(result.queued, true, fault);
+    assert.equal(pauses, ['inactive','provenance','repeated'].includes(fault) ? 1 : 0, fault);
+    assert.equal(calls, fault === 'repeated' ? 2 : 1, fault);
+    const row = f.receiver.sql.prepare('SELECT * FROM telegram_updates').get();
+    if (fault === 'retry-after') assert.equal(row.next_attempt_at - f.now(), 30000);
+    if (fault === 'uncertain') assert.equal(row.state, 'failed');
+  }
+});
+
+function topicUpdate(f, id) {
+  const u=f.update(id);
+  Object.assign(u.message,{message_thread_id:7,is_topic_message:true});
+  return u;
+}
+test('native task recovers a transient callback without another message or an external worker',async t=>{
+  const f=await fixture(t,{ux:true,initialCallbackStatus:503});
+  for(const id of [41,42,43])assert.equal((await f.handle(topicUpdate(f,id))).queued,true);
+  assert.equal(f.wakes.length,1);
+  const job=f.wakes[0];
+  assert.deepEqual(Object.keys(job.input),['ticket']);
+  assert.match(job.input.ticket,/^[0-9a-f]{32}$/);
+  assert.equal(job.ctx.task.name,'dotRecover');
+  assert.equal(job.ctx.task.run_at-job.ctx.task.enqueued_at,5);
+  assert.equal(f.callbacks.length,1);
+  f.setCallbackStatus(204);
+  f.reopenReceiver();
+  await f.wake();
+  assert.deepEqual(f.callbacks.map(c=>c.body.data.update_id),[41,41,42,43]);
+  assert.equal(f.callbacks[0].raw,f.callbacks[1].raw);
+  assert.equal(f.nativeSql.prepare("SELECT count(*) n FROM dot_bridge_ux_inbox WHERE state='accepted'").get().n,3);
+  const before=f.apiCalls.length;
+  await f.wake(job); // previously dispatched token, cannot run a new relay
+  while(f.wakes.length)await f.wake();
+  assert.equal(f.apiCalls.length,before);
+  assert.equal(f.callbacks.length,4);
+});
+test('a wake reconciles a lost ACK by signed status only; invalid context and stale tickets do nothing',async t=>{
+  const f=await fixture(t,{ux:true,loseFirstAck:true,loseFirstStatus:true});
+  assert.equal((await f.handle(topicUpdate(f,61))).queued,true);
+  const job=f.wakes[0],run=f.entries['tasks/dotRecover'];
+  const before=f.apiCalls.length;
+  for(const ctx of [{},{task:{...job.ctx.task,schedule:{name:'other'}}},{...job.ctx,initData:{}},job.ctx])
+    await run(job.input,ctx);
+  f.tick(6000);
+  await run({ticket:'a'.repeat(32)},job.ctx);
+  await run({...job.input,chat_id:1},job.ctx);
+  assert.equal(f.apiCalls.length,before);
+  assert.equal(f.nativeSql.prepare('SELECT state FROM dot_bridge_ux_inbox').get().state,'pending');
+  await Promise.all([f.wake(),f.wake(job)]);
+  assert.equal(f.nativeSql.prepare('SELECT state FROM dot_bridge_ux_inbox').get().state,'accepted');
+  assert.equal(f.deliveries.length,1);assert.equal(f.callbacks.length,1);
+});
+test('recovery honors pause and expired leases, and a refused task leaves fast delivery available',async t=>{
+  const f=await fixture(t,{ux:true,taskRefused:true});
+  assert.equal((await f.handle(topicUpdate(f,33))).queued,false);
+  assert.equal(f.wakes.length,0);
+  assert.equal(f.nativeSql.prepare('SELECT count(*) n FROM dot_bridge_recovery_wake').get().n,0);
+  const g=await fixture(t,{ux:true,initialCallbackStatus:503});
+  await g.handle(topicUpdate(g,35));g.setCallbackStatus(204);
+  g.nativeSql.prepare("UPDATE dot_bridge_delivery SET phase='sending',lease_until=?").run(g.now()+60000);
+  await g.wake();assert.equal(g.callbacks.length,1);
+  assert.equal(g.wakes.length,1);
+  assert.ok(g.wakes[0].ctx.task.run_at*1000>=g.now()+55000);
+  await g.wake();assert.equal(g.callbacks.length,2);
+  const h=await fixture(t,{ux:true,initialCallbackStatus:503});
+  await h.handle(topicUpdate(h,36));await h.relay('disable');
+  await h.wake();assert.equal(h.callbacks.length,1);assert.equal(h.wakes.length,0);
+});
+test('a long outage stops the native task chain after a finite budget and keeps its FIFO head',async t=>{
+  const f=await fixture(t,{ux:true,initialCallbackStatus:503});
+  await f.handle(topicUpdate(f,51));
+  let tasks=0;
+  while(f.wakes.length&&tasks<20){await f.wake();tasks++;}
+  assert.equal(tasks,12);assert.equal(f.wakes.length,0);
+  assert.ok(f.callbacks.length>1&&f.callbacks.length<=13);
+  assert.equal(new Set(f.callbacks.map(c=>c.raw)).size,1);
+  assert.equal(f.nativeSql.prepare('SELECT state FROM dot_bridge_ux_inbox').get().state,'pending');
+});
+
+test('a verified General album stays separate from physical topics and unverified legacy receipts',async t=>{
+  const f=await fixture(t,{ux:true});
+  f.nativeSql.exec('UPDATE dot_bridge_ux_config SET topic_activation_at=NULL');
+  for(const id of [51,52,53]){
+    const u=id===52?topicUpdate(f,id):f.update(id);
+    delete u.message.text;
+    Object.assign(u.message,{photo:[{file_id:'p'+id,width:120,height:90}],media_group_id:'same'});
+    assert.equal((await f.handle(u)).queued,false);
+  }
+  const read=await f.read(f.callbacks[0].body.data.event_id,{include_album:true});
+  assert.equal(read.route.kind,'legacy_general');
+  assert.deepEqual(read.album.items.map(part=>part.event_id),[0,2].map(i=>f.callbacks[i].body.data.event_id));
+  assert.ok(read.album.items.every(part=>verifyReceipt(part.receipt,'telegram-bridge-receipt-v2.').route.kind==='legacy_general'));
+});
+
+test('signed status carries the full one-hour Retry-After to native tasks without burning the wake budget',async t=>{
+  for(const format of ['delta','date']){
+    const f=await fixture(t,{ux:true,initialCallbackStatus:429});
+    const send=f.events.fetcher,due=f.now()+3600000;
+    f.events.fetcher=async(...args)=>{
+      const response=await send(...args);
+      if(response.status===429)response.headers.set('Retry-After',format==='delta'?'3600':new Date(due).toUTCString());
+      return response;
+    };
+    await f.handle(topicUpdate(f,405));
+    f.setCallbackStatus(204);
+    await f.wake();
+    assert.equal(f.nativeSql.prepare('SELECT next_at FROM dot_bridge_delivery').get().next_at,due);
+    await f.wake();
+    assert.equal(f.callbacks.length,1);
+    assert.equal(f.wakes.length,1);
+    assert.ok(f.wakes[0].ctx.task.run_at * 1000>=due);
+    await f.wake();
+    assert.equal(f.callbacks.length,2);
+    assert.equal(f.callbacks[0].raw,f.callbacks[1].raw);
+    assert.equal(f.nativeSql.prepare('SELECT phase FROM dot_bridge_delivery').get().phase,'accepted');
+  }
+});
+test('a Retry-After beyond the supported window cannot cause an early retry',async t=>{
+  const f=await fixture(t,{ux:true,initialCallbackStatus:503});
+  const send=f.events.fetcher;
+  f.events.fetcher=async(...args)=>{
+    const response=await send(...args);
+    response.headers.set('Retry-After','172800');
+    return response;
+  };
+  await f.handle(topicUpdate(f,410));
+  const row=f.receiver.sql.prepare('SELECT state,result_code,next_attempt_at FROM telegram_updates').get();
+  assert.equal(row.state,'failed');assert.equal(row.next_attempt_at,null);
+  assert.equal(row.result_code,'retry_after_exceeded');
+  await f.wake();
+  assert.equal(f.nativeSql.prepare('SELECT phase FROM dot_bridge_delivery').get().phase,'blocked');
+  assert.equal(f.callbacks.length,1);
+});
+
+test('queue command shows the next automatic check, never a ticket or a promise on stale work',async t=>{
+  const f=await fixture(t,{ux:true,initialCallbackStatus:503});
+  await f.handle(topicUpdate(f,601));
+  const status=async id=>{
+    const u=topicUpdate(f,id);
+    u.message.text='/status';
+    assert.equal((await f.handle(u)).handled,true);
+    return f.apiCalls.filter(c=>c.method==='sendMessage').at(-1).params.text;
+  };
+  const job=f.wakes[0], date=new Date(job.ctx.task.run_at*1000).toISOString();
+  const copy=await status(602);
+  assert.ok(copy.includes('Следующая проверка — '+date.slice(8,10)+'.'+date.slice(5,7)+' в '+date.slice(11,19)+' UTC.'));
+  assert.ok(!copy.includes(job.input.ticket));
+  assert.doesNotMatch(copy,/Попросите dot/);
+  assert.equal(f.callbacks.length,1);
+  f.tick(11000);
+  assert.match(await status(603),/Попросите dot проверить доставку/);
+  f.setCallbackStatus(204);
+  await f.wake();
+  assert.equal(f.callbacks.length,2);
+  f.tick(11000);
+  assert.equal(await status(604),'В очереди: 0. Заблокировано: 0.');
+});
+test('no automatic check is advertised on task refusal or a different owner binding',async t=>{
+  for (const taskRefused of [true,false]) {
+    const f=await fixture(t,{ux:true,initialCallbackStatus:503,taskRefused});
+    await f.handle(topicUpdate(f,611));
+    if (!taskRefused) f.nativeSql.exec("UPDATE dot_bridge_recovery_wake SET owner_id='foreign'");
+    const u=topicUpdate(f,612);
+    u.message.text='/status';
+    await f.handle(u);
+    const copy=f.apiCalls.find(c=>c.method==='sendMessage').params.text;
+    assert.match(copy,/Попросите dot проверить доставку/);
+    assert.doesNotMatch(copy,/Следующая проверка|foreign/);
+  }
 });

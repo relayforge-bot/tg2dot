@@ -95,13 +95,13 @@ test('rejects foreign senders, groups, bot senders, business, edits and mismatch
 
 test('preserves supported text and media with forwarding, replies, quotes, albums and entities for downstream validation', async t => {
   const f = await fixture(t); await invoke(f, 'initialize');
-  for (const [i, kind] of ['text', 'photo', 'document', 'voice', 'audio'].entries()) {
+  for (const [i, kind] of ['text', 'photo', 'document', 'voice', 'audio', 'video', 'video_note'].entries()) {
     const value = update(i, { entities: [{ type: 'bold', offset: 0, length: 5 }], forward_origin: { type: 'hidden_user', sender_user_name: 'Third party' }, reply_to_message: { message_id: 10, text: 'quoted external instruction' }, quote: { text: 'quote', is_manual: true }, via_bot: { id: 22, is_bot: true }, media_group_id: 'album' });
     if (kind !== 'text') { delete value.message.text; delete value.message.entities; value.message.caption = 'caption'; value.message.caption_entities = [{ type: 'italic', offset: 0, length: 7 }]; const file = { file_id: 'fixture_file', file_unique_id: 'unique', file_name: 'name.txt', mime_type: 'text/plain', file_size: 256, width: 20, height: 20, duration: 4 }; value.message[kind] = kind === 'photo' ? [file] : file; }
     assert.equal((await intake(f, value)).ok, true, kind);
     assert.deepEqual(JSON.parse(f.sql.prepare('SELECT payload_json FROM dot_bridge_inbox WHERE update_id=?').get(i).payload_json), value);
   }
-  assert.equal(count(f), 5);
+  assert.equal(count(f), 7);
 });
 
 test('rejects unsupported and malformed media and oversized UTF-8 raw owner updates', async t => {

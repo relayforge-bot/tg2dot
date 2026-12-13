@@ -1,6 +1,7 @@
+import {replySummary} from './reply-timing.mjs';
 import {installState,receiverInstallState} from './install-state.mjs';
 const publicFetchConfirmed=()=>globalThis.Cloudflare?.compatibilityFlags?.global_fetch_strictly_public===true;
-import {nativeMigrationTools,validNativeMigrationArgs,runNativeMigrationTool} from './serverless-native-migration.mjs';
+import {adminNativeMigrationTool,nativeMigrationTools,validNativeMigrationArgs,runNativeMigrationTool} from './serverless-native-migration.mjs';
 import {nativeSources} from './serverless-runtime-bundle.mjs';
 import {serverlessRouting,serverlessRuntimeRouteStatus} from './serverless-runtime-router.mjs';
 /** Owner-private Telegram Sender: fresh serverless installation and working message tools. */
@@ -12,7 +13,7 @@ import {attachmentToolResult} from './telegram-attachments.mjs';
 import {bridgeReceiverUrl} from './telegram-bridge-config.mjs';
 import {usesModernResponse,responseResult,recordMethod} from './mcp-wire.mjs';
 const empty = {type:'object',properties:{},additionalProperties:false};
-const serverInfo={name:'telegram-private-sender',version:'1.0.0'};
+const serverInfo={name:'telegram-private-sender',version:'1.1.0'};
 const setupTools=new Set(['bootstrap_sender_owner','telegram_activate_bridge',...telegramTools.map(t=>t.name),maintenanceTools[0].name,...nativeMigrationTools.map(t=>t.name)]);
 const tools = [
   maintenanceTools[0],
@@ -21,7 +22,7 @@ const tools = [
   ...nativeMigrationTools,
   ...notificationTools,
   ...bridgeTools.filter(t=>!['telegram_voice_test_status','telegram_send_voice_test'].includes(t.name)),
-  {name:'connector_status',description:'Read the private experimental connector status. Does not contact Telegram or reveal credentials. Requires the authenticated Site owner.',inputSchema:empty,annotations:{readOnlyHint:true,destructiveHint:false,idempotentHint:true,openWorldHint:false}},
+  {name:'connector_status',description:'Read private tg2dot setup progress, the next owner action and confirmed Telegram reply durations when active. Does not contact Telegram or reveal credentials. Requires the authenticated Site owner.',inputSchema:empty,annotations:{readOnlyHint:true,destructiveHint:false,idempotentHint:true,openWorldHint:false}},
 ];
 import {ARTIFACT_BODY_LIMIT} from './receipt-actions.mjs';
 const headers={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'};
@@ -59,6 +60,11 @@ export async function statusSnapshot(env,userId,dependencies={}) {
   const checkReceiver=saved&&chat&&snapshot.token_configured&&snapshot.telegram_bridge_receiver_configured&&snapshot.telegram_bridge_secret_configured&&!snapshot.telegram_bridge_active;
   const receiver=checkReceiver?await receiverInstallState(receiverUrl,env.TELEGRAM_WEBHOOK_SECRET.trim(),dependencies.receiverFetcher):null;
   const install_state=installState(snapshot,receiver,!!candidate);
+  // Diagnostics must never change installation state or delivery decisions.
+  if(install_state.phase==='active'){
+    try{snapshot.reply_latency=await replySummary(env.DB,userId);}
+    catch{snapshot.reply_latency=null;}
+  }
   return {...snapshot,install_state,next_step:install_state.next_action};
 }
 
@@ -98,7 +104,8 @@ export async function handleMcp(request,env,dependencies={}) {
       const bound=env.DB&&await owner(env.DB);
       if(bound&&userId&&bound.user_id!==userId)return error(id,-32003,'Only the bound Site owner can use this connector',403);
       const active=!admin&&bound&&(await bridgeStatus(env.DB,bound.user_id,env.TELEGRAM_WEBHOOK_SECRET,bridgeReceiverUrl)).telegram_bridge_active;
-      return rpc(id,{tools:active?tools.filter(t=>!setupTools.has(t.name)):tools});
+      const catalog=admin?tools.map(t=>t.name===adminNativeMigrationTool.name?adminNativeMigrationTool:t):tools;
+      return rpc(id,{tools:active?catalog.filter(t=>!setupTools.has(t.name)):catalog});
     }catch(e){return error(id,-32603,failureCode(e));}
   }
   if(body.method!=='tools/call')return error(id,-32601,'Method not found');
@@ -117,6 +124,13 @@ export async function handleMcp(request,env,dependencies={}) {
     const bound=await owner(env.DB);
     if(bound&&bound.user_id!==userId)return error(id,-32003,'Only the bound Site owner can use this connector',403);
     if(!admin&&bound&&setupTools.has(name)&&(await bridgeStatus(env.DB,userId,env.TELEGRAM_WEBHOOK_SECRET,bridgeReceiverUrl)).telegram_bridge_active)return error(id,-32602,'Unknown tool');
+    if(isNativeMigration&&args.operation==='install'){
+      if(!admin)return error(id,-32602,'Unknown tool');
+      const bridge=await bridgeStatus(env.DB,userId,env.TELEGRAM_WEBHOOK_SECRET,bridgeReceiverUrl);
+      if(!bound||!bridge.telegram_bridge_active||new URL(bridgeReceiverUrl).hostname.endsWith('.invalid')){
+        return rpc(id,result({ok:false,code:'native_active_bridge_required',automatic_retry_allowed:false},true));
+      }
+    }
     if(isMaintenance){const value=await runMaintenanceTool(args,{db:env.DB,userId,token:env.TGCLOUD_MANAGEMENT_TOKEN,...dependencies.serverless});return rpc(id,result(value,value.ok===false));}
     if(isNativeMigration){const value=await runNativeMigrationTool(args,{db:env.DB,userId,token:env.TGCLOUD_MANAGEMENT_TOKEN,webhookSecret:env.TELEGRAM_WEBHOOK_SECRET,nativeSources,...dependencies.serverless});return rpc(id,result(value,value.ok===false));}
     if(isNotification){const value=await runNotificationTool(name,args,{db:env.DB,userId,token:env.TELEGRAM_BOT_TOKEN,secret:env.TELEGRAM_WEBHOOK_SECRET,receiverUrl:bridgeReceiverUrl,runtime:serverlessRouting(env.TGCLOUD_MANAGEMENT_TOKEN,dependencies.serverless?.fetcher,dependencies.serverless?.policy),...dependencies.notifications});return rpc(id,result(value,value.ok===false));}

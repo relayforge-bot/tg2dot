@@ -52,11 +52,11 @@ test('fresh scheduled handler recovers nine persisted photos after death immedia
  assert.deepEqual(f.pending(),[]);assert.deepEqual(f.posts,[1,2,3,4,5,6,7,8,9]);assert.equal(f.callbacks.length,9);
 });
 
-test('fresh scheduled status reconciliation settles lost ACK without re-sending',{timeout:10000},async t=>{
+test('fresh schedule handles loss of both ACK and first status without re-sending',{timeout:10000},async t=>{
  const f=await recoveryFixture(t,{revision:1,loseFirstAck:true});
  await f.handle(1);assert.deepEqual(f.pending(),[1]);assert.equal(f.callbacks.length,1);
  f.tick(61000);assert.equal((await f.scheduled()).ok,true);
- assert.deepEqual(f.pending(),[]);assert.deepEqual(f.posts,[1]);assert.deepEqual(f.statusReads,[1]);assert.equal(f.callbacks.length,1);
+ assert.deepEqual(f.pending(),[]);assert.deepEqual(f.posts,[1]);assert.deepEqual(f.statusReads,[1,1]);assert.equal(f.callbacks.length,1);
 });
 
 test('native terminal queue commit gap repairs under a fresh scheduled handler',{timeout:10000},async t=>{

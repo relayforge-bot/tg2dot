@@ -502,7 +502,7 @@ test('unsupported visual media receive one actionable notice, never a callback o
     delete item.message.text;
     return f.handler(item.message, { update: item });
   };
-  for (const [i, kind] of ['video', 'video_note', 'sticker', 'animation'].entries()) {
+  for (const [i, kind] of ['sticker', 'animation'].entries()) {
     const results = await Promise.all([media(i + 1, kind), media(i + 1, kind)]);
     assert.ok(results.every(r => r.code === 'unsupported_owner_update'));
     assert.equal(f.calls.length, i + 1);
@@ -516,12 +516,12 @@ test('unsupported visual media receive one actionable notice, never a callback o
   await media(14, 'sticker', { video: { file_id: 'other' } });
   await media(15, 'video', { voice: { file_id: 'other' } });
   await media(16, 'animation', { document: { file_id: 'same_animation' } });
-  assert.equal(f.calls.length, 5);
+  assert.equal(f.calls.length, 3);
   f.sql.exec("UPDATE dot_bridge_topics SET state='closed'");
-  await media(13, 'video');
-  assert.equal(f.calls.length, 5);
+  await media(13, 'sticker');
+  assert.equal(f.calls.length, 3);
   assert.equal(f.sql.prepare('SELECT count(*) n FROM dot_bridge_ux_inbox').get().n, 0);
-  assert.equal(f.sql.prepare("SELECT count(*) n FROM dot_bridge_rejections WHERE notice_state='sent'").get().n, 5);
+  assert.equal(f.sql.prepare("SELECT count(*) n FROM dot_bridge_rejections WHERE notice_state='sent'").get().n, 3);
 });
 
 test('drain shows partial acceptance and failure without repeating the command', async t => {

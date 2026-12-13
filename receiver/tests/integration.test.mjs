@@ -251,3 +251,23 @@ test('accepted rows without historical timing retain unknown timestamps', t => {
   assert.equal(row.state, 'accepted'); assert.equal(row.text, 'historic'); assert.equal(row.attempts, 1);
   assert.equal(row.callback_attempt_started_at_ms, null); assert.equal(row.callback_response_at_ms, null); assert.equal(row.first_callback_accepted_at_ms, null);
 });
+
+test('callback latency uses the latest 50 events, excludes missing and invalid samples, and leaks no rows', async t => {
+  const f = fixture(t), calls = [], send = receiver(calls);
+  await prepare(f, send);
+  const snapshot = async () => (await bridgeStatus(f.ctx)).callback_http;
+  assert.deepEqual(await snapshot(), {window:50, events:0, samples:0, p50_ms:null, p95_ms:null, max_ms:null});
+  for (let i = 1; i <= 51; i++) {
+    const result = await deliverTextUpdate(item(i), {...f.ctx, fetcher: async (...args) => {
+      f.tick(i === 1 ? 2000 : i);
+      return send(...args);
+    }});
+    assert.equal(result.status, 200);
+  }
+  assert.deepEqual(await snapshot(), {window:50, events:50, samples:50, p50_ms:26, p95_ms:49, max_ms:51});
+  f.sql.exec('UPDATE telegram_updates SET callback_response_at_ms=NULL WHERE update_id=51');
+  f.sql.exec('UPDATE telegram_updates SET callback_response_at_ms=1 WHERE update_id=50');
+  assert.deepEqual(await snapshot(), {window:50, events:50, samples:48, p50_ms:25, p95_ms:47, max_ms:49});
+  assert.equal((await bridgeStatus(f.ctx)).recent.length, 5);
+  await assert.rejects(bridgeStatus({...f.ctx,userId:'foreign'}));
+});

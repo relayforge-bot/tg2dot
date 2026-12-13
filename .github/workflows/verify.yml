@@ -23,5 +23,13 @@ jobs:
         with:
           node-version: '24.19.0'
           package-manager-cache: false
+      - name: Enable real audio and video tests
+        run: |
+          if ! command -v ffmpeg || ! command -v ffprobe; then
+            sudo apt-get update
+            sudo apt-get install --no-install-recommends -y ffmpeg
+          fi
+          ffmpeg -version
+          ffprobe -version
       - name: Verify reproducible packaging, offline demo and fresh installation
         run: python3 tools/verify-release.py

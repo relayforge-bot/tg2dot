@@ -3,15 +3,18 @@
 import argparse
 import hashlib
 import pathlib
-import re
+import runpy
 import stat
 import subprocess
 import sys
 import tempfile
 import zipfile
 
-EXCLUDED = {'.git', 'node_modules', 'dist', '.next', '.wrangler', '.sites-runtime', '__pycache__', '.pytest_cache'}
-LOCAL = {'.configured.json', '.bootstrap-config.json', '.recovery-configured.json', 'config.local.json'}
+# Share one file policy with the standalone distribution checker. Run it
+# without its CLI entry point or writing Python caches into the source tree.
+CHECK = runpy.run_path(str(pathlib.Path(__file__).with_name('check-package.py')))
+EXCLUDED = CHECK['FORBIDDEN']
+local_file = CHECK['local_file']
 ROOT_NAME = 'tg2dot'
 
 def source_files(root):
@@ -24,7 +27,7 @@ def source_files(root):
             raise ValueError(f'Symlink is not distributable: {rel}')
         if not p.is_file():
             continue
-        if p.name in LOCAL or p.name.startswith('.env') or p.suffix.lower() in {'.log', '.zip', '.pyc'} or re.search(r'\.(?:db|sqlite|sqlite3)(?:-(?:wal|shm|journal))?$', p.name, re.I):
+        if local_file(p.name):
             raise ValueError(f'Local/runtime file is not distributable: {rel}')
         if rel.as_posix() not in {'SHA256SUMS', 'sender/lib/serverless-runtime-bundle.mjs', 'sender/serverless/tgcloud/lib/ux-contract.js'}:
             files.append((rel.as_posix(), p.read_bytes()))

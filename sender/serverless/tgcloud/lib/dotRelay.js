@@ -70,7 +70,7 @@ function validInput(input) {
 }
 
 /** Safe at module load: invocation-scoped WebCrypto is resolved only during calls. */
-export function createRelay({ db, api, fetch: fetcher, crypto: cryptoOverride, now = Date.now, pendingOnly = false }) {
+export function createRelay({ db, api, fetch: fetcher, crypto: cryptoOverride, now = Date.now, pendingOnly = false, recoverLostAck = false }) {
   const ingress = createIngressManagement({ db, api, now });
   const readConfig = () => db.get('SELECT * FROM dot_bridge_config WHERE singleton=1', {});
   const readRelay = () => db.get('SELECT * FROM dot_bridge_relay_config WHERE singleton=1', {});
@@ -196,7 +196,7 @@ export function createRelay({ db, api, fetch: fetcher, crypto: cryptoOverride, n
           }
           const body = JSON.stringify(envelope); bytes(body,65536);
           let value,accepted=false,rejected=false;
-          if(prior.phase!=='ready'||prior.attempts>=24){
+          const signedStatus = async () => {
             const statusUrl='https://receiver.example.invalid/bridge/serverless/delivery-status';
             const nonce=digestHex(crypto.getRandomValues(new Uint8Array(24)));
             const request=JSON.stringify({v:1,relay_version:item.v,update_id:item.update_id,payload_sha256:item.payload_sha256,nonce,issued_at:Math.floor(now()/1000)});
@@ -204,9 +204,13 @@ export function createRelay({ db, api, fetch: fetcher, crypto: cryptoOverride, n
             const response=await fetcher(statusUrl,{method:'POST',redirect:'error',headers:{'Content-Type':'application/json','X-Dot-Relay-Status-Signature':await hmac('dot-serverless-delivery-status-v1.'+request)},body:request});
             const ack=await boundedAck(response,statusUrl,'X-Dot-Delivery-Status');
             if(!equalHex(await hmac('dot-serverless-delivery-status-ack-v1.'+ack.raw),ack.signature))throw Error('invalid_status');
-            value=JSON.parse(ack.raw);
+            const value=JSON.parse(ack.raw);
             const reasons=['accepted',...REASONS,'not_found','receiver_busy','historical_provenance_missing','binding_mismatch','callback_outcome_uncertain','retryable','attempt_limit','callback_permanent_failure'];
-            if(!exact(value,['v','relay_version','update_id','payload_sha256','nonce','issued_at','state','reason','retry_after_ms'])||value.v!==1||value.relay_version!==item.v||value.update_id!==item.update_id||!equalHex(value.payload_sha256,item.payload_sha256)||value.nonce!==nonce||!Number.isSafeInteger(value.issued_at)||Math.abs(Math.floor(now()/1000)-value.issued_at)>300||!Number.isSafeInteger(value.retry_after_ms)||value.retry_after_ms<0||value.retry_after_ms>300000||!reasons.includes(value.reason)||!['accepted','rejected','absent','retryable','in_flight','ambiguous','unverifiable','blocked'].includes(value.state))throw Error('invalid_status');
+            if(!exact(value,['v','relay_version','update_id','payload_sha256','nonce','issued_at','state','reason','retry_after_ms'])||value.v!==1||value.relay_version!==item.v||value.update_id!==item.update_id||!equalHex(value.payload_sha256,item.payload_sha256)||value.nonce!==nonce||!Number.isSafeInteger(value.issued_at)||Math.abs(Math.floor(now()/1000)-value.issued_at)>300||!Number.isSafeInteger(value.retry_after_ms)||value.retry_after_ms<0||value.retry_after_ms>86_400_000||!reasons.includes(value.reason)||!['accepted','rejected','absent','retryable','in_flight','ambiguous','unverifiable','blocked'].includes(value.state))throw Error('invalid_status');
+            return value;
+          };
+          if(prior.phase!=='ready'||prior.attempts>=24){
+            value = await signedStatus();
             accepted=value.state==='accepted'&&value.reason==='accepted';rejected=value.state==='rejected'&&REASONS.includes(value.reason);
             if(['ambiguous','unverifiable','blocked'].includes(value.state)){
               await finishClaim(db,claim,'blocked',value.reason,now());result.blocked_count++;continue;
@@ -229,13 +233,27 @@ export function createRelay({ db, api, fetch: fetcher, crypto: cryptoOverride, n
             relay=await readRelay();const live=await readConfig();
             if(!matching(relay,config)||relay.enabled!==1||!equalHex(relay.relay_key_hex,digestHex(secretBytes))||!live||live.enabled!==1||BINDING.some(k=>live[k]!==config[k])||!await claimCurrent(db,claim,now()))throw Error('stale_claim');
             result.attempted_count++;
-            const response=await fetcher(URL,{method:'POST',redirect:'error',headers:{'Content-Type':'application/json','X-Dot-Relay-Signature':signature},body});
-            const ack=await boundedAck(response);
-            if(!equalHex(await hmac('dot-serverless-ack-v'+item.v+'.'+ack.raw),ack.signature))throw Error('relay_ack_invalid');
-            value=JSON.parse(ack.raw);const keys=item.v===2?['v']:[];
-            accepted=exact(value,[...keys,'ok','update_id','payload_sha256','accepted'])&&value.accepted===true;
-            rejected=exact(value,[...keys,'ok','update_id','payload_sha256','accepted','rejected','reason'])&&value.accepted===false&&value.rejected===true&&REASONS.includes(value.reason);
-            if(item.v===2&&value.v!==2||(!accepted&&!rejected)||value.ok!==true||value.update_id!==item.update_id||!equalHex(value.payload_sha256,item.payload_sha256))throw Error('relay_ack_invalid');
+            let response;
+            try {
+              response=await fetcher(URL,{method:'POST',redirect:'error',headers:{'Content-Type':'application/json','X-Dot-Relay-Signature':signature},body});
+            } catch (error) {
+              // Only the native message handler can make one immediate read
+              // after a transport loss. Never send again here, even on absence.
+              if (!recoverLostAck || pendingOnly || prior.phase !== 'ready' || prior.attempts !== 0)
+                throw error;
+              value = await signedStatus();
+              accepted = value.state === 'accepted' && value.reason === 'accepted';
+              rejected = value.state === 'rejected' && REASONS.includes(value.reason);
+              if (!accepted && !rejected) throw error;
+            }
+            if (!accepted && !rejected) {
+              const ack=await boundedAck(response);
+              if(!equalHex(await hmac('dot-serverless-ack-v'+item.v+'.'+ack.raw),ack.signature))throw Error('relay_ack_invalid');
+              value=JSON.parse(ack.raw);const keys=item.v===2?['v']:[];
+              accepted=exact(value,[...keys,'ok','update_id','payload_sha256','accepted'])&&value.accepted===true;
+              rejected=exact(value,[...keys,'ok','update_id','payload_sha256','accepted','rejected','reason'])&&value.accepted===false&&value.rejected===true&&REASONS.includes(value.reason);
+              if(item.v===2&&value.v!==2||(!accepted&&!rejected)||value.ok!==true||value.update_id!==item.update_id||!equalHex(value.payload_sha256,item.payload_sha256))throw Error('relay_ack_invalid');
+            }
           }
           if(!await claimCurrent(db,claim,now()))throw Error('stale_claim');
           const params={...claimParams(claim),':now':now(),':at':now(),':payload':item.payload_json,...(rejected?{':reason':value.reason}:{})};

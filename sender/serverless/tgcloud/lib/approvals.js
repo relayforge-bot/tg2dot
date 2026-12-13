@@ -16,7 +16,17 @@ const present=(row,proof,config,route)=>sameOwner(row,config) && row.update_id==
 const fail=code=>({ok:false,code,automatic_retry_allowed:false});
 const hex=bytes=>Array.from(bytes,b=>b.toString(16).padStart(2,'0')).join('');
 const raw=hex=>Uint8Array.from(hex.match(/../g),b=>parseInt(b,16));
-const prompt=row=>`Approve this action?\n\n${row.description}\n\nSHA-256 ${row.action_hash}`;
+function approvalCard(row, decision) {
+  const heading = decision || 'Подтвердить действие?';
+  const expiry = new Date(row.expires_at).toISOString().slice(11, 19);
+  const note = decision ? 'Решение записано.' : 'Ответьте до ' + expiry + ' UTC.';
+  const text = heading + '\n\n' + row.description + '\n\n' + note + '\nSHA-256\n' + row.action_hash;
+  // Telegram entity offsets and JS string lengths both count UTF-16 code units.
+  return { text, entities: [
+    { type: 'bold', offset: 0, length: heading.length },
+    { type: 'code', offset: text.length - row.action_hash.length, length: row.action_hash.length },
+  ], link_preview_options: { is_disabled: true } };
+}
 const dbRow=(db,id)=>db.get('SELECT * FROM dot_bridge_approvals WHERE update_id=:id',{':id':id});
 async function callbackData(row, decision, relay, crypto) {
   const key=await crypto.subtle.importKey('raw',raw(relay.relay_key_hex),{name:'HMAC',hash:'SHA-256'},false,['sign']);
@@ -53,10 +63,10 @@ export async function handleApproval(operation,args,{db,api,crypto,now,hash,curr
   const row=await dbRow(db,proof.update_id);
   if(!present(row,proof,config,route) || row.action_hash!==args.action_hash)return fail('approval_mismatch');
   if(Number(reserved.rowsAffected)!==1)return row.message_id ? {ok:true,status:'sent',telegram_message_id:row.message_id,replayed:true} : {...fail('send_outcome_storage_uncertain'),status:'ambiguous'};
-  const buttons=await Promise.all(['approve','deny'].map(async decision=>({text:decision==='approve'?'Approve':'Deny',callback_data:await callbackData(row,decision,relay,crypto)})));
+  const buttons=await Promise.all(['approve','deny'].map(async decision=>({text:decision==='approve'?'Подтвердить':'Отклонить',style:decision==='approve'?'success':'danger',callback_data:await callbackData(row,decision,relay,crypto)})));
   await current();
-  const sent=await api.sendMessage({chat_id:row.chat_id,...(row.thread_id?{message_thread_id:row.thread_id}:{}),reply_parameters:{message_id:row.source_id,allow_sending_without_reply:false},text:prompt(row),reply_markup:{inline_keyboard:[buttons]}});
-  if(!Number.isSafeInteger(sent?.message_id) || sent.message_id<=0 || sent?.from?.id!==row.bot_id || sent.from.is_bot!==true || sent.chat?.type!=='private' || sent.chat.id!==row.chat_id || (sent.message_thread_id??null)!==row.thread_id || sent.text!==prompt(row) || !returnedReplyTargetMatches(sent,row.source_id,row.chat_id,route))return {...fail('telegram_response_uncertain'),status:'ambiguous'};
+  const sent=await api.sendMessage({chat_id:row.chat_id,...(row.thread_id?{message_thread_id:row.thread_id}:{}),reply_parameters:{message_id:row.source_id,allow_sending_without_reply:false},...approvalCard(row),reply_markup:{inline_keyboard:[buttons]}});
+  if(!Number.isSafeInteger(sent?.message_id) || sent.message_id<=0 || sent?.from?.id!==row.bot_id || sent.from.is_bot!==true || sent.chat?.type!=='private' || sent.chat.id!==row.chat_id || (sent.message_thread_id??null)!==row.thread_id || sent.text!==approvalCard(row).text || !returnedReplyTargetMatches(sent,row.source_id,row.chat_id,route))return {...fail('telegram_response_uncertain'),status:'ambiguous'};
   const saved=await db.run(`UPDATE dot_bridge_approvals SET message_id=:message WHERE update_id=:id AND message_id IS NULL AND ${bindingSql}`,{':id':row.update_id,':message':sent.message_id});
   return Number(saved.rowsAffected)===1 ? {ok:true,status:'sent',telegram_message_id:sent.message_id} : {...fail('send_outcome_storage_uncertain'),status:'ambiguous'};
 }
@@ -74,7 +84,7 @@ export function createApprovalHandler({db,api,crypto,now=Date.now}) {
       const config=await db.get('SELECT * FROM dot_bridge_config WHERE singleton=1',{});
       const row=await dbRow(db,Number(match[1]));
       const m=callback.message;
-      if(config?.enabled!==1 || !sameOwner(row,config) || row.chat_id!==config.sender_id || callback.from?.id!==config.sender_id || callback.from.is_bot!==false || m?.chat?.type!=='private' || m.chat.id!==row.chat_id || m.from?.id!==row.bot_id || m.from.is_bot!==true || m.message_id!==row.message_id || !m.message_id || m.text!==prompt(row) || (m.message_thread_id??null)!==row.thread_id || !m.date || Object.keys(m).some(k=>k.startsWith('forward_') || ['via_bot','is_automatic_forward','sender_chat','business_connection_id','sender_business_bot','edit_date'].includes(k)) || row.expires_at<=now() || row.consumed || row.decision)return fail('approval_unavailable');
+      if(config?.enabled!==1 || !sameOwner(row,config) || row.chat_id!==config.sender_id || callback.from?.id!==config.sender_id || callback.from.is_bot!==false || m?.chat?.type!=='private' || m.chat.id!==row.chat_id || m.from?.id!==row.bot_id || m.from.is_bot!==true || m.message_id!==row.message_id || !m.message_id || m.text!==approvalCard(row).text || (m.message_thread_id??null)!==row.thread_id || !m.date || Object.keys(m).some(k=>k.startsWith('forward_') || ['via_bot','is_automatic_forward','sender_chat','business_connection_id','sender_business_bot','edit_date'].includes(k)) || row.expires_at<=now() || row.consumed || row.decision)return fail('approval_unavailable');
       const relay=await activeRelay(db,config);
       if(!relay)return fail('bridge_not_active');
       const decision=match[2]==='y'?'approve':'deny';
@@ -86,7 +96,12 @@ export function createApprovalHandler({db,api,crypto,now=Date.now}) {
       if(bot?.id!==row.bot_id || bot.is_bot!==true)return fail('bot_identity_changed');
       const saved=await db.run(`UPDATE dot_bridge_approvals SET decision=:decision WHERE update_id=:id AND message_id=:message AND action_hash=:hash AND decision IS NULL AND consumed=0 AND expires_at>:now AND ${bindingSql}`,{':decision':decision,':id':row.update_id,':message':m.message_id,':hash':row.action_hash,':now':now()});
       if(Number(saved.rowsAffected)!==1)return fail('approval_unavailable');
-      try {await api.answerCallbackQuery({callback_query_id:callback.id,text:'Decision recorded'});}catch {/* Decision is already durable. */}
+      const label=decision==='approve'?'Подтверждено':'Отклонено';
+      try {await api.answerCallbackQuery({callback_query_id:callback.id,text:label});}catch {/* Decision is already durable. */}
+      try {
+        await api.editMessageText({chat_id:row.chat_id,message_id:row.message_id,
+          ...approvalCard(row,label),reply_markup:{inline_keyboard:[]}});
+      } catch { /* A missing UI update cannot change the decision or re-enable the buttons. */ }
       return {ok:true};
     } catch {return fail('approval_unavailable');}
   };

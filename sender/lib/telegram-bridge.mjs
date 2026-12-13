@@ -1,3 +1,4 @@
+import {exchangeTiming} from './reply-timing.mjs';
 import {contentSchema,uxSchemaDefs} from './ux-tool-schemas.mjs';
 /** Persistent owner-pinned replies to the previously verified Telegram owner. */
 import {createHash,createHmac,timingSafeEqual} from 'node:crypto';
@@ -116,13 +117,19 @@ export async function runBridgeTool(name,args,{db,userId,token,secret,receiverUr
   const inserted=await db.prepare("INSERT OR IGNORE INTO telegram_bridge_outbox (event_key,user_id,bot_id,chat_id,message_id,update_id,text_hash,state,attempted_at) VALUES (?,?,?,?,?,?,?,'sending',?)").bind(eventKey,userId,bound.bot_id,bound.chat_id,proof.message_id,proof.update_id,textHash,new Date().toISOString()).run();
   if(Number(inserted.meta?.changes)!==1){out=await db.prepare('SELECT * FROM telegram_bridge_outbox WHERE event_key=? AND user_id=?').bind(eventKey,userId).first();if(!out||out.text_hash!==textHash)reject('reply_already_attempted_with_other_text');return replyOutcome(out,true);}
   await finishResponseIndication(db,eventKey,current,now);
-  let state='ambiguous',messageId=null,code='telegram_response_uncertain';
-  try{await current();const sent=await telegramApi(token,'sendMessage',{chat_id:bound.chat_id,text:args.text,reply_parameters:{message_id:proof.message_id,allow_sending_without_reply:false},link_preview_options:{is_disabled:true}},fetcher);if(positive(sent?.message_id)&&sent.chat?.type==='private'&&sent.chat.id===bound.chat_id&&sent.text===args.text){state='sent';messageId=sent.message_id;code=null;}}
+  let state='ambiguous',messageId=null,sentAt=null,code='telegram_response_uncertain';
+  try{await current();const sent=await telegramApi(token,'sendMessage',{chat_id:bound.chat_id,text:args.text,reply_parameters:{message_id:proof.message_id,allow_sending_without_reply:false},link_preview_options:{is_disabled:true}},fetcher);if(positive(sent?.message_id)&&sent.chat?.type==='private'&&sent.chat.id===bound.chat_id&&sent.text===args.text){state='sent';messageId=sent.message_id;sentAt=sent.date;code=null;}}
   catch(error){code=error instanceof TelegramError?error.code:'telegram_network_uncertain';state=['telegram_auth_failed','telegram_conflict','telegram_rate_limited','telegram_rejected','token_format_invalid','token_missing'].includes(code)?'rejected':'ambiguous';}
   try{await db.prepare('UPDATE telegram_bridge_outbox SET state=?,telegram_message_id=?,result_code=? WHERE event_key=? AND user_id=?').bind(state,messageId,code,eventKey,userId).run();}catch{return {ok:false,status:'ambiguous',code:'send_outcome_storage_uncertain',automatic_retry_allowed:false};}
-  return replyOutcome({state,telegram_message_id:messageId,result_code:code},false);
+  return {...replyOutcome({state,telegram_message_id:messageId,result_code:code},false),telegram_sent_at_s:sentAt};
   },now);
-  return name==='telegram_response_status'&&args.action==='end'?operationResult:withTiming(operationResult);
+  if(name==='telegram_response_status'&&args.action==='end')return operationResult;
+  const {telegram_sent_at_s:_,...out}=operationResult;
+  if(['telegram_reply_to_bridge','telegram_send_artifact'].includes(name)){
+   const timing=exchangeTiming(operationResult,proof.message_date,now());
+   if(timing)out.delivery_timing=timing;
+  }
+  return withTiming(out);
  }catch(error){return {ok:false,code:error instanceof BridgeError||error instanceof TelegramError?error.code:['response_activity_expired','response_already_finished','response_not_started','indicator_kind_mismatch','status_storage_invalid'].includes(error.message)?error.message:'bridge_storage_unavailable',...(name==='telegram_send_voice_test'?{status:'ambiguous',automatic_retry_allowed:false}:{})};}
 }
 export async function bridgeStatus(db,userId,secret,receiverUrl){const config=await db.prepare('SELECT receiver_url,secret_hash FROM telegram_bridge_config WHERE singleton=1 AND user_id=?').bind(userId).first();const count=await db.prepare('SELECT COUNT(*) count FROM telegram_bridge_outbox WHERE user_id=?').bind(userId).first();return {telegram_bridge_receiver_configured:!!receiverUrl,telegram_bridge_secret_configured:!!secret,telegram_bridge_active:!!config&&config.receiver_url===receiverUrl&&typeof secret==='string'&&config.secret_hash===hash(secret.trim()),telegram_bridge_reply_count:Number(count?.count??0)};}

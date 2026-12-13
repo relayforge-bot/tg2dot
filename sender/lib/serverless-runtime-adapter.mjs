@@ -4,6 +4,7 @@
  * A local permanent ownership journal prevents legacy fallback after rollback.
  * HTTP cancellation does not cancel native execution; uncertainty NEVER resends.
  */
+import { exchangeTiming } from './reply-timing.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { validateReceiptV2, validateContent, canonicalJson, compilePayload } from '../serverless/tgcloud/lib/ux-contract.js';
 import { runtimeSources } from './serverless-runtime-bundle.mjs';
@@ -62,7 +63,7 @@ function sourceSnapshot(sources,nativeProject=false){
   if(!record(sources)||!sources[MODULE]||Object.keys(sources).length>128)reject('serverless_runtime_bundle_unavailable');
   const entries=Object.entries(sources),encoder=new TextEncoder();let total=0;
   for(const [key,source] of entries){
-   if(!/^(?:schema|(?:handlers|endpoints)\/[A-Za-z0-9_-]+|lib\/[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*)(?![\s\S])/.test(key)||typeof source!=='string')reject('serverless_runtime_bundle_unavailable');
+   if(!/^(?:schema|tasks\/dotRecover|(?:handlers|endpoints)\/[A-Za-z0-9_-]+|lib\/[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*)(?![\s\S])/.test(key)||typeof source!=='string')reject('serverless_runtime_bundle_unavailable');
    const size=encoder.encode(source).length;total+=size;if(size>262144||total>786432)reject('serverless_runtime_bundle_unavailable');
   }
   return Object.fromEntries(entries);
@@ -98,6 +99,7 @@ function sanitizeOutcome(value,{hash=false}={}){
  if(has(value,'status')){if(!['sent','rejected','ambiguous','sending'].includes(value.status))reject('serverless_response_invalid');out.status=value.status==='sending'?'ambiguous':value.status;}
  if(out.status==='sent'&&(!value.ok||!positive(value.telegram_message_id)))reject('serverless_response_invalid');
  if(out.status&&out.status!=='sent'&&value.ok)reject('serverless_response_invalid');
+ if(out.status==='sent'&&!value.replayed&&positive(value.telegram_sent_at_s))out.telegram_sent_at_s=value.telegram_sent_at_s;
  if(has(value,'telegram_message_id'))out.telegram_message_id=positive(value.telegram_message_id)?value.telegram_message_id:null;
  if(has(value,'code'))out.code=value.code===null?null:CODES.has(value.code)?value.code:'serverless_runtime_failure';
  if(has(value,'telegram_http_status'))out.telegram_http_status=[400,401,403,404,409,429].includes(value.telegram_http_status)?value.telegram_http_status:null;
@@ -142,7 +144,7 @@ function sanitizeStatus(value){
  return out;
 }
 function publicResult(result){
- const copy={...result};delete copy.text_hash;
+ const copy={...result};delete copy.text_hash;delete copy.telegram_sent_at_s;
  if(copy.outcome)copy.outcome=publicResult(copy.outcome);
  if(copy.event)copy.event={...copy.event,reply:copy.event.reply?publicResult(copy.event.reply):null,completion:copy.event.completion?publicResult(copy.event.completion):null};
  return copy;
@@ -400,10 +402,16 @@ export async function runServerlessRuntime(operation,args,{db,userId,bound,proof
   try{
    // Read-only reconciliation can finish while this HTTP response is delayed.
    // Never overwrite its durable sent proof with a later transport uncertainty.
-   const written=await run("UPDATE telegram_serverless_transport SET state=?,result_json=?,updated_at=? WHERE key=? AND user_id=? AND state='sending'",state,JSON.stringify(publicResult(result)),timestamp(),opKey,userId);
+   const stored=publicResult(result);
+   const timing=['reply','artifact'].includes(operation)&&exchangeTiming(result,proof?.message_date,now());
+   if(timing)stored.reply_elapsed_s=timing.elapsed_s;
+   const written=await run("UPDATE telegram_serverless_transport SET state=?,result_json=?,updated_at=? WHERE key=? AND user_id=? AND state='sending'",state,JSON.stringify(stored),timestamp(),opKey,userId);
    if(Number(written.meta?.changes)!==1){const saved=await readOp();if(!saved)reject('serverless_outcome_storage_uncertain');state=saved.state;result=savedResult(saved);}
    await run('UPDATE telegram_serverless_transport SET state=?,updated_at=? WHERE key=? AND user_id=? AND state=?',SETTLED_STATES.has(state)?'owned':lockedState.replace('sending:','blocked:'),timestamp(),baseKey,userId,lockedState);
   }catch{return handled(uncertain('serverless_outcome_storage_uncertain'));}
+  // Keep Telegram's message date ephemeral. Never count persisted or replayed responses as a new exchange.
+  if(['reply','artifact'].includes(operation)&&result.ok&&result.status==='sent'&&!result.replayed&&positive(result.telegram_sent_at_s))
+   return handled({...publicResult(result),telegram_sent_at_s:result.telegram_sent_at_s});
   return handled(operation==='end' && result.ok && args.reason==='finished' && result.state!=='finished' ? fail('response_end_reason_mismatch') : publicResult(result));
  }catch(error){return handled(lockedState?uncertain(error instanceof SafeError?error.code:'serverless_outcome_storage_uncertain'):fail(error instanceof SafeError?error.code:'serverless_storage_unavailable'));}
 }

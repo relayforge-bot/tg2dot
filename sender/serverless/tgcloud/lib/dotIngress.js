@@ -20,8 +20,8 @@ const CONTROL_SQL = 'SELECT * FROM dot_bridge_ingress_control WHERE singleton=1'
 const REJECTION_REASONS = ['before_accept_after', 'future_message', 'unsupported_update', 'payload_too_large', 'payload_conflict'];
 const ITEM_SQL = 'SELECT * FROM dot_bridge_inbox WHERE update_id=:id';
 const BINDING_KEYS = ['owner_id', 'bot_id', 'chat_id', 'sender_id'];
-const MEDIA = ['photo', 'document', 'voice', 'audio'];
-const UNSUPPORTED = ['web_app_data', 'pinned_message', 'new_chat_members', 'left_chat_member', 'new_chat_title', 'new_chat_photo', 'delete_chat_photo', 'group_chat_created', 'supergroup_chat_created', 'channel_chat_created', 'message_auto_delete_timer_changed', 'migrate_to_chat_id', 'migrate_from_chat_id', 'proximity_alert_triggered', 'video_chat_scheduled', 'video_chat_started', 'video_chat_ended', 'video_chat_participants_invited', 'general_forum_topic_hidden', 'general_forum_topic_unhidden', 'write_access_allowed', 'users_shared', 'chat_shared', 'connected_website', 'video', 'animation', 'sticker', 'video_note', 'contact', 'location', 'venue', 'poll', 'dice', 'game', 'invoice', 'successful_payment', 'paid_media', 'live_photo'];
+const MEDIA = ['photo', 'document', 'voice', 'audio', 'video', 'video_note'];
+const UNSUPPORTED = ['web_app_data', 'pinned_message', 'new_chat_members', 'left_chat_member', 'new_chat_title', 'new_chat_photo', 'delete_chat_photo', 'group_chat_created', 'supergroup_chat_created', 'channel_chat_created', 'message_auto_delete_timer_changed', 'migrate_to_chat_id', 'migrate_from_chat_id', 'proximity_alert_triggered', 'video_chat_scheduled', 'video_chat_started', 'video_chat_ended', 'video_chat_participants_invited', 'general_forum_topic_hidden', 'general_forum_topic_unhidden', 'write_access_allowed', 'users_shared', 'chat_shared', 'connected_website', 'animation', 'sticker', 'contact', 'location', 'venue', 'poll', 'dice', 'game', 'invoice', 'successful_payment', 'paid_media', 'live_photo'];
 const record = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const has = (value, key) => Object.prototype.hasOwnProperty.call(value, key);
 const exact = (value, keys) => record(value) && Object.keys(value).length === keys.length && keys.every(key => has(value, key));
@@ -74,7 +74,7 @@ function utf8(text) {
 const file = value => record(value) && typeof value.file_id === 'string' && /^[A-Za-z0-9_-]{1,1024}$/.test(value.file_id);
 // Unsupported user media can receive a hint. Keep service events and malformed
 // mixtures silent. Telegram can include a document alongside an animation.
-const VISUAL = ['video', 'video_note', 'sticker', 'animation'];
+const VISUAL = ['sticker', 'animation'];
 function unsupportedVisual(message) {
   const kinds = UNSUPPORTED.filter(kind => has(message, kind));
   if (kinds.length !== 1 || !VISUAL.includes(kinds[0]) || !file(message[kinds[0]])) return false;
@@ -115,7 +115,7 @@ async function markQueued(api, config, message, row) {
 }
 
 /** The factory is safe to construct at module evaluation; crypto is read per call. */
-export function createIngressHandler({ db, api, relay, drainPending, crypto: cryptoOverride, now = Date.now }) {
+export function createIngressHandler({ db, api, relay, drainPending, armRecovery, crypto: cryptoOverride, now = Date.now }) {
   return async function messageHandler(message, ctx) {
     let config, ux;
     try {
@@ -175,7 +175,7 @@ export function createIngressHandler({ db, api, relay, drainPending, crypto: cry
         const route = admitRoute(message, ux, topic);
         const previous = await db.get('SELECT * FROM dot_bridge_ux_inbox WHERE update_id=:id', { ':id': value.update_id });
         if (isOwnerCommand(message) && !previous)
-          return await handleOwnerCommand(message, route, { db, api, config, control, drainPending, now });
+          return await handleOwnerCommand(message, route, { db, api, config, control, drainPending, now, crypto });
         // Only new ordinary admissions snapshot the registry name. Never mutate
         // the raw update or refresh/upgrade display on an existing identity.
         const stored = previous ? JSON.parse(previous.payload_json) : null;
@@ -187,7 +187,10 @@ export function createIngressHandler({ db, api, relay, drainPending, crypto: cry
         const inserted = await db.run("INSERT OR IGNORE INTO dot_bridge_ux_inbox(update_id,payload_json,payload_sha256,state,created_at) SELECT :id,:payload,:hash,'pending',:at WHERE EXISTS (SELECT 1 FROM dot_bridge_ux_config WHERE singleton=1 AND owner_id=:owner AND bot_id=:bot AND chat_id=:chat AND enabled=1)", { ':id': value.update_id, ':payload': identity, ':hash': hash, ':at': now(), ':owner': config.owner_id, ':bot': config.bot_id, ':chat': config.chat_id });
         let row = await db.get('SELECT * FROM dot_bridge_ux_inbox WHERE update_id=:id', { ':id': value.update_id });
         if (!row || row.payload_json !== identity || row.payload_sha256 !== hash) return fail('inbox_payload_mismatch');
-        if (Number(inserted.rowsAffected) === 1) await markQueued(api, config, message, row);
+        if (Number(inserted.rowsAffected) === 1) {
+          if (row.state === 'pending') await armRecovery?.(config);
+          await markQueued(api, config, message, row);
+        }
         let delivery = null;
         if (row.state === 'pending' && typeof relay === 'function') { try { delivery = await continueDelivery(relay, {contract:'dot-bridge-management-v1',owner_id:config.owner_id,bot_id:config.bot_id},now); } catch { delivery=fail('relay_delivery_unconfirmed'); } }
         row = await db.get('SELECT * FROM dot_bridge_ux_inbox WHERE update_id=:id', { ':id': value.update_id });
@@ -199,7 +202,7 @@ export function createIngressHandler({ db, api, relay, drainPending, crypto: cry
       if (stored && !samePayload(stored, value, payload, digest)) return fail('inbox_payload_mismatch');
       if (!stored && isOwnerCommand(message)) {
         if (message.message_thread_id !== undefined || message.is_topic_message === true) return fail('topic_route_required');
-        return await handleOwnerCommand(message, { kind: 'legacy_general' }, { db, api, config, control, drainPending, now });
+        return await handleOwnerCommand(message, { kind: 'legacy_general' }, { db, api, config, control, drainPending, now, crypto });
       }
       if (!stored) {
         const result = await db.run("INSERT OR IGNORE INTO dot_bridge_inbox (update_id,message_id,message_date,payload_json,payload_sha256,state,created_at,accepted_at) SELECT :id,:message,:date,:payload,:hash,'pending',:created,NULL WHERE EXISTS (SELECT 1 FROM dot_bridge_config WHERE singleton=1 AND owner_id=:owner AND bot_id=:bot AND chat_id=:chat AND sender_id=:sender AND enabled=1) AND EXISTS (SELECT 1 FROM dot_bridge_ingress_control WHERE singleton=1 AND owner_id=:owner AND bot_id=:bot AND chat_id=:chat AND sender_id=:sender AND accept_after=:cutoff)", { ':id': value.update_id, ':message': message.message_id, ':date': message.date, ':payload': payload, ':hash': digest, ':created': now(), ':owner': config.owner_id, ':bot': config.bot_id, ':chat': config.chat_id, ':sender': config.sender_id, ':cutoff': control.accept_after });

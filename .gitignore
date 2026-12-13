@@ -20,3 +20,17 @@ config.local.json
 /sender/lib/serverless-runtime-bundle.mjs
 /sender/serverless/tgcloud/lib/ux-contract.js
 /SHA256SUMS
+
+.install-build.json
+*.[oO][gG][gG]
+*.[wW][aA][vV]
+*.[mM][pP]4
+*.[wW][eE][bB][mM]
+*.[mM][oO][vV]
+*.[mM]4[aA]
+*.[mM][pP]3
+*.[oO][nN][nN][xX]
+*.[oO][nN][nN][xX].[jJ][sS][oO][nN]
+*.tar.bz2
+*.tar.gz
+*.bundle

@@ -19,7 +19,9 @@ verify = module('verify_release', 'verify-release.py')
 
 class ReleaseTests(unittest.TestCase):
     def test_configured_source_refused(self):
-        for name in ('.configured.json', '.bootstrap-config.json', '.recovery-configured.json', 'config.local.json', '.env', 'runtime.sqlite', 'runtime.sqlite-wal', 'runtime.sqlite-shm', 'runtime.db-journal', 'runtime.SQLITE3', 'runtime.sqlite3-wal'):
+        for name in ('.install-build.json', 'voice.ogg', 'audio.WAV', 'video.mp4', 'clip.webm', 'camera.MOV', 'audio.mp3', 'clip.m4a',
+                     'voice.onnx', 'voice.onnx.json', 'model.tar.bz2', 'local.tar.gz', 'backup.bundle',
+                     '.configured.json', '.bootstrap-config.json', '.recovery-configured.json', 'config.local.json', '.env', 'runtime.sqlite', 'runtime.sqlite-wal', 'runtime.sqlite-shm', 'runtime.db-journal', 'runtime.SQLITE3', 'runtime.sqlite3-wal'):
             with self.subTest(name=name), tempfile.TemporaryDirectory() as d:
                 root = pathlib.Path(d); (root/name).write_text('private fixture')
                 with self.assertRaises(ValueError): pack.source_files(root)
@@ -101,8 +103,9 @@ class ReleaseTests(unittest.TestCase):
             extracted = verify.extract_verified(base/'a.zip', base/'out')
             self.assertEqual((extracted/'sender/SHA256SUMS').read_text(), 'nested is ordinary content')
 
-    def test_scanner_rejects_sqlite_sidecars(self):
-        for name in ('runtime.sqlite3', 'runtime.SQLITE-wal', 'runtime.db-shm', 'runtime.db-journal'):
+    def test_standalone_scanner_rejects_sqlite_sidecars_and_private_files(self):
+        for name in ('runtime.sqlite3', 'runtime.SQLITE-wal', 'runtime.db-shm', 'runtime.db-journal',
+                     'demo.MOV', 'clip.OGG', 'model.onnx', 'weights.tar.bz2', 'local.bundle'):
             with self.subTest(name=name), tempfile.TemporaryDirectory() as d:
                 root = pathlib.Path(d); (root/'tools').mkdir()
                 script = root/'tools/check-package.py'; script.write_bytes((TOOLS/'check-package.py').read_bytes())
