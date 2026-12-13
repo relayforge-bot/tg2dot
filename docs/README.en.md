@@ -27,13 +27,16 @@ Paste this in the dot conversation that should receive Telegram messages.
 
 ```text
 Install tg2dot from https://github.com/sernote/tg2dot following AGENTS.md.
-Check prerequisites first. Use my bot and fresh resources.
-Guide me through confirmations and verify one exchange with me in Telegram.
+Check prerequisites and resume an existing setup if appropriate.
+Only ask for secrets in protected settings, confirmations or a blocker.
+Verify the connection without a test conversation.
 ```
 
-You need your own [BotFather](https://t.me/BotFather) bot, two new private Sites projects with D1, protected secret inputs, MCP Events and an empty Telegram Serverless project with tasks enabled in the same environment. Your dot can run `python3 tools/install.py status`, build the private Sender, verify your chat and prepare both Workers. The private Sender page shows the next step.
+Your dot needs MCP Events, two private Sites with D1 and an empty Telegram Serverless project with tasks. It checks the existing connection first. For a fresh setup, it sends you the exact Sender project name and links to [BotFather](https://t.me/BotFather) and [Sites](https://chatgpt.com/sites). Enter both keys in protected settings only. The management credential can deploy code and change Serverless settings. Agree to that access explicitly.
 
-Keep Sender owner-private. Confirm chat ownership, opening Receiver's signed ingress and granting the broad management credential separately. Enter secrets only in protected settings. Verify a real reply in the original topic and a `sent` result. For existing installations, read [upgrade boundaries](UPGRADE.md) first.
+Open the private link from your dot, tap **Start** in Telegram within 15 minutes and confirm ownership in the original dot conversation. Confirm that no other app consumes updates. Separately approve Receiver's signed public ingress. Keep Sender private. Your dot uses the existing Sender connection throughout. It checks live infrastructure without sending a test message. Your first regular reply provides the delivery confirmation.
+
+If 1.0.0 stopped at `Unknown tool` or an OAuth error, [resume the existing installation](UPGRADE.md#resume-100). You can keep the bot, bindings, secrets and subscription.
 
 ## Using the bridge
 
