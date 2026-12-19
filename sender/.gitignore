@@ -1,9 +1,0 @@
-/node_modules/
-/dist/
-/.wrangler/
-/.sites-runtime/
-.env*
-*.log
-*.pem
-__pycache__/
-/coverage/

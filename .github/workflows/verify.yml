@@ -1,8 +1,8 @@
-name: Verify portable release
+name: Verify tg2dot
 
 on:
   push:
-    branches: [main]
+    branches: [main, v2]
   pull_request:
   workflow_dispatch:
 
@@ -18,21 +18,15 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: 0
       - name: Set up Node.js
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: '24.19.0'
+          node-version: '24'
           package-manager-cache: false
-      - name: Enable real audio and video tests
-        run: |
-          if ! command -v ffmpeg || ! command -v ffprobe; then
-            sudo apt-get update
-            sudo apt-get install --no-install-recommends -y ffmpeg
-          fi
-          ffmpeg -version
-          ffprobe -version
-      - name: Verify reproducible packaging, offline demo and fresh installation
-        run: python3 tools/verify-release.py
-      - name: Check the Sender-only repair on the original 1.0.0 revision
-        run: python3 tools/verify-resume.py
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run build
+      - run: npm run validate
+      - run: npm test
+      - run: npm run demo
+      - run: python3 -m py_compile scripts/media/*.py

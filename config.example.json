@@ -1,8 +1,0 @@
-{
-  "sender_project_id": "REPLACE_WITH_RETURNED_SENDER_PROJECT_ID",
-  "receiver_project_id": "REPLACE_WITH_RETURNED_RECEIVER_PROJECT_ID",
-  "receiver_origin": "https://REPLACE_WITH_NEW_RECEIVER_ORIGIN",
-  "verified_bot_id": 0,
-  "verified_owner_chat_id": 0,
-  "fresh_install_ack": false
-}
