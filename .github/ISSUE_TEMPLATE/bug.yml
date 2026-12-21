@@ -1,43 +1,43 @@
-name: Ошибка
-description: Сообщить об ошибке установки, доставки или сборки
-title: "[Ошибка] "
+name: Bug report
+description: Report a setup, delivery, or build issue
+title: "[Bug] "
 body:
   - type: markdown
     attributes:
       value: |
-        Используйте вымышленные данные. Не публикуйте переписку, вложения, токены,
-        квитанции, ID, служебные адреса и полные логи. Для уязвимостей следуйте SECURITY.md.
+        Use synthetic data only. Do not post messages, attachments, tokens,
+        receipts, IDs, internal URLs, or full logs. For vulnerabilities, follow SECURITY.md.
   - type: dropdown
     id: area
     attributes:
-      label: Где произошла ошибка?
+      label: Where did the issue occur?
       options:
-        - Демо или сборка
-        - Установка и доступы
-        - Получение сообщения
-        - Ответ в Telegram
-        - Вложения или голос
-        - Команды и темы
-        - Подтверждение действия
-        - Другое
+        - Demo or build
+        - Setup and access
+        - Receiving messages
+        - Sending replies
+        - Attachments or voice
+        - Commands and topics
+        - Action approvals
+        - Other
     validations:
       required: true
   - type: input
     id: versions
     attributes:
-      label: Версия проекта и окружение
-      description: Укажите commit, версии Node.js и Python, если они известны.
+      label: Project version and environment
+      description: Include commit SHA, Node.js, and Python versions if known.
   - type: textarea
     id: steps
     attributes:
-      label: Как воспроизвести на тестовых данных?
-      description: Если результат отправки неизвестен, не повторяйте её ради отчёта.
+      label: How to reproduce with test data?
+      description: If an outbound send outcome is unknown, do not retry it just to file a report.
     validations:
       required: true
   - type: textarea
     id: outcome
     attributes:
-      label: Что вы ожидали и что произошло?
-      description: Достаточно обезличенного кода ошибки и последовательности статусов.
+      label: Expected vs actual behavior
+      description: A sanitized error code and status sequence is enough.
     validations:
       required: true

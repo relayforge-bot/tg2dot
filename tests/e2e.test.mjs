@@ -101,7 +101,7 @@ test('compiled worker binds, verifies subscription, pins bot, pairs once and rot
   assert.equal((await row()).pairing_token_hash, null);
   assert.equal((await row()).pairing_update_id, 6);
   assert.equal(b.by('sendMessage').length, 1);
-  assert.match(b.by('sendMessage')[0].body.text, /^Готово, я на связи!/);
+  assert.match(b.by('sendMessage')[0].body.text, /^Connected!/);
   assert.equal(b.by('event').length, 0);
   assert.equal((await configure('activate')).error, 'already_paired');
   assert.equal((await b.rpc('tools/call', setup('bind_owner'), 'other')).status, 403);

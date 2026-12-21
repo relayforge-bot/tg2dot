@@ -252,8 +252,8 @@ export async function requestOrConsumeApproval(db: D1Database, token: string, ev
   const prompt = await callTelegramApi(token, 'sendMessage', {
     ...destination(chat, msg.thread_id), text: description + '\n#' + action_hash.slice(0, 12),
     reply_markup: { inline_keyboard: [[
-      { text: 'Подтвердить', callback_data: 'ap:' + nonce + ':y' },
-      { text: 'Отклонить', callback_data: 'ap:' + nonce + ':n' },
+      { text: 'Approve', callback_data: 'ap:' + nonce + ':y' },
+      { text: 'Decline', callback_data: 'ap:' + nonce + ':n' },
     ]] },
   }, opts);
   const { message_id } = confirm(prompt, chat, msg.thread_id);

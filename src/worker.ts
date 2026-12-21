@@ -42,17 +42,17 @@ async function status(request: Request, env: Env, html: boolean) {
   if (!html) return Response.json(snapshot);
   const { installation, queue, subscription, reply_latency } = snapshot;
   const metrics = [
-    ['Бот', installation.bot_username], ['Состояние', installation.state],
-    ['Подписка', subscription?.active ? 'активна' : 'неактивна'],
-    ['В очереди', queue.pending], ['Доставляются', queue.delivering], ['Ошибки', queue.failed],
-    ['Медиана времени ответа, с', reply_latency.p50_s],
+    ['Bot', installation.bot_username], ['State', installation.state],
+    ['Subscription', subscription?.active ? 'active' : 'inactive'],
+    ['Pending', queue.pending], ['Delivering', queue.delivering], ['Failed', queue.failed],
+    ['Median reply time (s)', reply_latency.p50_s],
   ];
   const rows = metrics.map(([label, value]) =>
     '<dt>' + escapeHtml(label) + '</dt><dd>' + escapeHtml(value) + '</dd>').join('');
   const style = `body{font:1rem/1.5 system-ui;margin:8vh auto;padding:0 1rem;max-width:34rem;color-scheme:light dark}
     dl{display:grid;grid-template-columns:auto 1fr;gap:.8rem}dd{text-align:right;font-weight:600;overflow-wrap:anywhere}`;
   const nonce = crypto.randomUUID();
-  return new Response(`<!doctype html><html lang="ru"><meta charset="utf-8">
+  return new Response(`<!doctype html><html lang="en"><meta charset="utf-8">
     <meta name="viewport" content="width=device-width,initial-scale=1">
     <title>tg2dot</title><style nonce="` + nonce + `">` + style + `</style>
     <main><h1>tg2dot</h1><dl>` + rows + `</dl></main></html>`, { headers: {

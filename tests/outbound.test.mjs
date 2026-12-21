@@ -129,7 +129,7 @@ test('approval binds description, chat, prompt, event and expiry; decision prece
   const { approval_id, action_hash: returned } = await request({ action_hash });
   assert.equal(returned, action_hash);
   const buttons = b.by('sendMessage')[0].body.reply_markup.inline_keyboard[0];
-  assert.deepEqual(buttons.map(k => k.text), ['Подтвердить', 'Отклонить']);
+  assert.deepEqual(buttons.map(k => k.text), ['Approve', 'Decline']);
   const data = buttons[0].callback_data;
   assert.match(data, /^ap:[a-f0-9]{32}:y$/);
   for (const extra of [{ message: undefined, inline_message_id: 'only' }, { from: { id: 2 } },
@@ -148,7 +148,7 @@ test('approval binds description, chat, prompt, event and expiry; decision prece
   assert.equal(beforeEdit, 'approved');
   assert.deepEqual(b.by('editMessageText')[0].body.reply_markup.inline_keyboard, []);
   await b.webhook(callback(buttons[1].callback_data));
-  assert.match(b.by('editMessageText').at(-1).body.text, /Подтверждено/);
+  assert.match(b.by('editMessageText').at(-1).body.text, /Approved/);
   assert.equal((await consume(approval_id, { action_hash: 'bad' })).error, 'action_hash_mismatch');
   assert.equal((await consume(approval_id, { event_id: 'other' })).error, 'approval_not_found');
   const results = await Promise.all([consume(approval_id), consume(approval_id)]);

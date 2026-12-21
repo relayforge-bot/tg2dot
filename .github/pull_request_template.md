@@ -1,12 +1,12 @@
-## Что изменилось для владельца
+## What changed for the owner
 
-<!-- Какой сценарий не работал или был неудобен? Как он работает теперь? -->
+<!-- Which workflow was broken or awkward? How does it work now? -->
 
-## Как проверено
+## How it was verified
 
-<!-- Укажите команды, результаты и ограничения. Разделите локальную имитацию и живой обмен. -->
+<!-- List commands, results, and limitations. Distinguish local mocks from live tests. -->
 
-- [ ] В примерах и логах только синтетические данные, без ключей и квитанций.
-- [ ] Для изменений поведения добавлены тесты, включая сценарий сбоя.
-- [ ] Проверены привязка владельца и темы, порядок доставки и защита от дублей.
-- [ ] Обновлены затронутые инструкции и ограничения.
+- [ ] Examples and logs use synthetic data only (no tokens, keys, or receipts).
+- [ ] Behavior changes include tests, including failure paths.
+- [ ] Verified owner/topic binding, delivery ordering, and duplicate protection.
+- [ ] Updated affected documentation and limits.

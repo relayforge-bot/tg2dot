@@ -158,7 +158,7 @@ test('shared command cooldown advances the replay watermark and brief is topic-l
   assert.match(last().text, /320/);
   await resetCooldown(b);
   await cmd(7, '/brief', 5);
-  assert.match(last().text, /не задано/);
+  assert.match(last().text, /No brief set/);
   await resetCooldown(b);
   await cmd(8, '/brief');
   assert.equal(last().text, brief);
@@ -170,7 +170,7 @@ test('shared command cooldown advances the replay watermark and brief is topic-l
   assert.deepEqual(last().reply_markup.inline_keyboard[0].map(k => k.callback_data), ['m:q', 'm:h']);
   await resetCooldown(b);
   await cmd(11, '/status');
-  assert.match(last().text, /Очередь.*Ожидают.*Повтор.*Тем/s);
+  assert.match(last().text, /Queue.*Pending.*Next retry.*Topics/s);
   assert.equal(await b.first('SELECT * FROM messages'), null);
 });
 
@@ -183,7 +183,7 @@ test('menu verifies author and age, reads D1 without waking dot; explicit drain 
     assert.equal((await b.webhook(callback('m:q', { message: { ...valid, ...extra } }))).status, 200);
   }
   assert.equal(b.by('editMessageText').length, 0);
-  for (const [action, pattern] of [['m:h', /Справка/], ['m:q', /Ожидают 3.*Ошибки 1/], ['m:t', /Тема/]]) {
+  for (const [action, pattern] of [['m:h', /Help/], ['m:q', /Pending 3.*Failed 1/], ['m:t', /Topic/]]) {
     await b.webhook(callback(action, { message: { ...valid, message_thread_id: 2 } }));
     assert.match(b.by('editMessageText').at(-1).body.text, pattern);
   }
@@ -191,7 +191,7 @@ test('menu verifies author and age, reads D1 without waking dot; explicit drain 
   assert.equal(b.by('event').length, 0);
   await post(b, 10, { text: '/drain' });
   assert.deepEqual(b.by('event').map(e => e.body.data.update_id).sort(), [2, 3, 4]);
-  assert.match(b.by('sendMessage').at(-1).body.text, /3 из 3/);
+  assert.match(b.by('sendMessage').at(-1).body.text, /3 of 3/);
   assert.equal((await b.first('SELECT delivery_state FROM messages WHERE update_id=5')).delivery_state, 'pending');
 });
 

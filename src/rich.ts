@@ -112,7 +112,7 @@ export function compilePlainFallback(blocks: Block[], separator = '\n\n'): strin
       case 'divider': return '—';
       case 'quote': return compilePlainFallback(b.blocks).replace(/^/gm, '> ');
       case 'details': return plainText(b.summary) + '\n' + compilePlainFallback(b.blocks);
-      case 'table': return b.cells.map((row, i) => `Строка ${i + 1}: ${row.map(plainText).join(' | ')}`).join('\n');
+      case 'table': return b.cells.map((row, i) => `Row ${i + 1}: ${row.map(plainText).join(' | ')}`).join('\n');
       case 'list': return b.items.map((item, i) => (b.ordered ? `${i + 1}. ` : '• ') +
         compilePlainFallback(item.blocks, '\n').replaceAll('\n', '\n  ')).join('\n');
     }

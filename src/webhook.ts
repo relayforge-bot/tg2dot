@@ -122,19 +122,19 @@ export async function queueSummary(db: D1Database, now: number) {
 }
 
 async function menu(c: Context, thread: number | null, page: string) {
-  const buttons = [{ text: 'Очередь', callback_data: 'm:q' }, { text: 'Справка', callback_data: 'm:h' }];
-  if (thread) buttons.push({ text: 'Тема', callback_data: 'm:t' });
-  let text = 'Справка\nПишите сюда, чтобы передать сообщение в dot.\n/status — очередь\n/brief — описание темы' +
-    '\n/brief текст — сохранить, /brief - — очистить\n/drain — повторить доставку';
+  const buttons = [{ text: 'Queue', callback_data: 'm:q' }, { text: 'Help', callback_data: 'm:h' }];
+  if (thread) buttons.push({ text: 'Topic', callback_data: 'm:t' });
+  let text = 'Help\nSend a message here to forward it to dot.\n/status — queue status\n/brief — topic brief' +
+    '\n/brief text — save, /brief - — clear\n/drain — retry delivery';
   if (page === 'm:q') {
     const q = await queueSummary(c.db, c.nowMs);
-    const retry = q.next_attempt_at == null ? '—' : Math.max(0, Math.ceil((q.next_attempt_at - c.nowMs) / 1000)) + ' с';
-    text = 'Очередь\nОжидают ' + q.pending + ' · Доставляются ' + q.delivering + ' · Ошибки ' + q.failed +
-      '\nСтарейшее ждёт ' + (q.oldest_pending_age_s ?? 0) + ' с\nПовтор через ' + retry +
-      '\nТем ' + (await listTopics(c.db)).length;
+    const retry = q.next_attempt_at == null ? '—' : Math.max(0, Math.ceil((q.next_attempt_at - c.nowMs) / 1000)) + ' s';
+    text = 'Queue\nPending ' + q.pending + ' · Delivering ' + q.delivering + ' · Failed ' + q.failed +
+      '\nOldest waiting ' + (q.oldest_pending_age_s ?? 0) + ' s\nNext retry in ' + retry +
+      '\nTopics ' + (await listTopics(c.db)).length;
   } else if (page === 'm:t') {
     const topic = await getTopic(c.db, topicKeyFor(thread));
-    text = 'Тема ' + (topic?.name ?? topicKeyFor(thread)) + '\n' + (topic?.brief ?? 'Описание не задано');
+    text = 'Topic ' + (topic?.name ?? topicKeyFor(thread)) + '\n' + (topic?.brief ?? 'No brief set');
   }
   return { text, reply_markup: { inline_keyboard: [buttons] } };
 }
@@ -151,8 +151,8 @@ async function callback(c: Context, q: Callback, chat: number, bot: number) {
     if (!row || row.prompt_message_id !== m.message_id || row.thread_id !== (m.message_thread_id ?? null)) return;
     await decideApproval(c.db, nonce, match[2] === 'y' ? 'approved' : 'rejected', c.nowMs);
     const current = await getApproval(c.db, row.approval_id);
-    const label = current?.status === 'rejected' ? 'Отклонено' :
-      current?.status === 'approved' || current?.status === 'consumed' ? 'Подтверждено' : 'Истекло';
+    const label = current?.status === 'rejected' ? 'Declined' :
+      current?.status === 'approved' || current?.status === 'consumed' ? 'Approved' : 'Expired';
     await bestEffort(c, 'editMessageText', { ...target, text: label + '\n' + row.description,
       reply_markup: { inline_keyboard: [] } });
   } else {
@@ -177,19 +177,19 @@ async function command(c: Context, m: Message, id: number, name: string, argumen
   const route = destination(m.chat.id, thread);
   if (name === 'brief') {
     const topic = await ensureTopic(c, thread);
-    let text = topic?.brief ?? 'Описание не задано';
+    let text = topic?.brief ?? 'No brief set';
     if (argument) {
-      if (!validText(argument, 320)) text = 'Допустимо до 320 символов.';
+      if (!validText(argument, 320)) text = 'Up to 320 characters allowed.';
       else {
         await setTopicBrief(c.db, topicKeyFor(thread), argument === '-' ? null : argument, c.nowMs);
-        text = argument === '-' ? 'Описание удалено.' : 'Описание сохранено.';
+        text = argument === '-' ? 'Brief cleared.' : 'Brief saved.';
       }
     }
     await bestEffort(c, 'sendMessage', { ...route, text });
   } else if (name === 'drain') {
     const results = await drainPending(c.db, { ...c, userId: c.owner, maxItems: 3, allowFailed: true }).catch(() => null);
     const sent = results?.filter(r => ['delivered', 'already_read'].includes(r.outcome)).length;
-    const text = results ? 'Доставлено ' + sent + ' из ' + results.length : 'Сейчас повторить доставку не удалось.';
+    const text = results ? 'Delivered ' + sent + ' of ' + results.length : 'Unable to retry delivery right now.';
     await bestEffort(c, 'sendMessage', { ...route, text });
   } else {
     await bestEffort(c, 'sendMessage', { ...route, ...await menu(c, thread, name === 'status' ? 'm:q' : 'm:h') });
@@ -291,7 +291,7 @@ export async function handleTelegramWebhook(request: Request, env: Env, ctx: Exe
   if (m && start) {
     if (original(m) && await consumePairingToken(db, await sha256Hex(start[1]!), m.chat.id, bot, id, nowMs)) {
       await bestEffort({ ...opts, token }, 'sendMessage', { ...destination(m.chat.id, m.message_thread_id ?? null),
-        text: 'Готово, я на связи! Можно писать сюда — сообщения уйдут прямо в dot.' });
+        text: 'Connected! You can write here — messages will go straight to dot.' });
     }
     return ack();
   }

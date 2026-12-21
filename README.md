@@ -1,49 +1,49 @@
 # tg2dot v2
 
-Пишите боту в Telegram, чтобы продолжить разговор с тем же dot в ChatGPT. Например, задайте теме описание «Поездка в Казань», пришлите билет и спросите, когда выходить. dot увидит вопрос, описание и вложение. Ответ придёт в ту же тему.
+Message your Telegram bot to continue the conversation with the same dot in ChatGPT. For example, set a topic brief like "Trip to Kazan", send a ticket, and ask when to leave. Your dot receives the question, the topic brief, and the attachment, and replies in the same topic.
 
-Мост работает на одном ChatGPT Site — один Cloudflare Worker, одна база D1 и один секрет `TELEGRAM_BOT_TOKEN`. В сборке нет сторонних зависимостей времени выполнения. В v2 около 2 100 строк TypeScript в строгом режиме. В v1 было около 9 500 строк и 3–4 среды выполнения.
+The bridge runs on a single ChatGPT Site — one Cloudflare Worker, one D1 database, and one secret (`TELEGRAM_BOT_TOKEN`). There are zero runtime dependencies. v2 is ~2,100 lines of strict TypeScript, down from ~9,500 lines and 3–4 runtimes in v1.
 
-## Подключение за два сообщения в dot
+## Setup in two messages to dot
 
-1. В нужном разговоре напишите «Установи tg2dot из https://github.com/sernote/tg2dot по ветке `v2` и инструкции [AGENTS.md](AGENTS.md)». dot опубликует приватный Site с D1 и закрепит его за вашим аккаунтом.
-2. Возьмите токен своего бота у [BotFather](https://t.me/BotFather). Откройте [Sites](https://chatgpt.com/sites) → проект от dot → **Settings → Secrets**. Добавьте `TELEGRAM_BOT_TOKEN`. В dot напишите «Токен добавлен. Разрешаю открыть Site для Telegram и подключить бота». Сам токен в чат не отправляйте.
-3. dot повторно опубликует Site, откроет публичный доступ, подпишется на `telegram.message` через MCP Events и настроит webhook. Откройте личную ссылку от dot и нажмите **«Старт»** в Telegram. Ссылка действует 15 минут. Чат привяжется сразу.
+1. In the target dot conversation, write: "Install tg2dot from https://github.com/sernote/tg2dot on branch `v2` following [AGENTS.md](AGENTS.md)." Your dot will deploy a private Site with D1 and pin it to your account.
+2. Get a bot token from [BotFather](https://t.me/BotFather). Open [Sites](https://chatgpt.com/sites) → the project created by dot → **Settings → Secrets**. Add `TELEGRAM_BOT_TOKEN`. Tell dot: "Token added. You may make the Site public for Telegram and connect the bot." Do not paste the token in chat.
+3. Your dot will republish the Site, switch its audience to public, subscribe to `telegram.message` via MCP Events, and configure the webhook. Open the private link from dot and tap **Start** in Telegram. The link expires in 15 minutes and binds your chat immediately.
 
-Для установки нужны Sites с D1 и секретами, MCP Events в этом разговоре и свободный бот. Подтверждайте действия в карточках платформы. [Как защищены сообщения и что делать при утечке](SECURITY.md).
+Setup requires Sites with D1 and Secrets, MCP Events in this conversation, and an unused bot. Approve platform prompts as they appear. See [SECURITY.md](SECURITY.md) for the threat model and incident response.
 
-## Команды в Telegram
+## Telegram commands
 
-Отправляйте команды отдельными сообщениями с интервалом от 10 секунд.
+Send commands as standalone messages at least 10 seconds apart.
 
-| Команда | Что делает бот |
+| Command | Behavior |
 |---|---|
-| `/start` | По одноразовой ссылке привязывает чат. После привязки открывает справку |
-| `/help` | Показывает команды и кнопки меню |
-| `/brief` | Показывает описание темы. `/brief Поездка в Казань` задаёт его для следующих сообщений, `/brief -` удаляет |
-| `/status` | Показывает состояние очереди по всем темам и время до повтора |
-| `/drain` | Повторяет доставку до трёх готовых сообщений из разных тем, включая сообщения с ошибкой |
+| `/start` | Binds the chat via a one-time link. After binding, opens help |
+| `/help` | Shows commands and inline menu buttons |
+| `/brief` | Shows the topic brief. `/brief Trip to Kazan` saves it for future messages; `/brief -` clears it |
+| `/status` | Shows queue status across topics and time until the next retry |
+| `/drain` | Retries delivery for up to three ready messages across topics, including failed heads |
 
-⚡ означает, что мост сохранил сообщение. 👀 означает, что dot его прочитал. Реакции могут быть недоступны.
+`⚡` means the bridge saved the message. `👀` means dot read it. Reactions may be unavailable in some clients.
 
-## Возможности и ограничения
+## Capabilities and limits
 
-| Сценарий | Что поддерживает v2 |
+| Area | Supported in v2 |
 |---|---|
-| Личный чат и темы | Один владелец, один бот и один разговор dot. У каждой темы своя очередь и описание до 320 единиц UTF-16 |
-| Текст | Обычный ответ до 4 000 единиц UTF-16, одно уточнение через правку, индикатор набора и черновики |
-| Форматирование | Rich messages Bot API 10.3 — заголовки, списки, цитаты, код, ссылки, таблицы и раскрывающиеся блоки |
-| Входящие файлы | До 10 МиБ на файл. Фото, документы, голосовые, аудио, видео и видеосообщения. В альбоме видны до 10 принятых элементов |
-| Исходящие файлы | До 1 МиБ на файл или весь альбом из 2–10 файлов. PNG, JPEG и MP4 можно смешивать, PDF группируются отдельно, Ogg Opus отправляется по одному. Подпись до 1 024 единиц UTF-16 |
-| Подтверждения | Одно решение по показанному действию. Кнопки действуют от 30 секунд до 15 минут |
-| Уведомления | По договорённости с владельцем, в открытую тему, с защитой от повторов |
-| Локальная обработка | [Скрипты Python](scripts/media/) для офлайн-распознавания речи, подготовки голосовых и видео. Запускаются отдельно, требуют локальных инструментов и моделей |
+| Private chat & topics | One owner, one bot, one dot conversation. Each topic has its own queue and a brief up to 320 UTF-16 units |
+| Text | Plain replies up to 4,000 UTF-16 units, one-time refinement via edit, typing indicator, and drafts |
+| Formatting | Bot API 10.3 rich messages — headings, lists, quotes, code, links, tables, and collapsible details |
+| Incoming files | Up to 10 MiB per file. Photos, documents, voice messages, audio, video, and video notes. Albums expose up to 10 accepted items |
+| Outgoing files | Up to 1 MiB per file or full 2–10 file album. PNG, JPEG, and MP4 can be mixed; PDFs group separately; Ogg Opus sends individually. Captions up to 1,024 UTF-16 units |
+| Approvals | One decision for a described action. Buttons expire after 30 seconds to 15 minutes |
+| Notifications | Owner-approved notifications to an open topic, with duplicate protection |
+| Local media helpers | [Python scripts](scripts/media/) for offline speech-to-text, voice prep, video prep, and attachment extraction. Run separately with local tools and models |
 
-В v2 сохранились пользовательские сценарии v1. Изменилось восстановление доставки. Вместо фоновых задач Telegram Serverless мост использует повторы webhook и обрабатывает очередь при обращениях dot. Если сообщение осталось в очереди, проверьте `/status` и вызовите `/drain`. При неясном результате исходящей отправки мост блокирует повтор.
+v2 keeps the user-facing workflows of v1 while simplifying delivery recovery. Instead of Telegram Serverless background tasks, it uses Telegram webhook retries and opportunistic draining on authenticated dot calls. If a message stays queued, check `/status` and send `/drain`. Ambiguous outbound sends remain fenced against automatic retry.
 
-## Локальная проверка
+## Local verification
 
-Понадобятся Node.js 24 и Python 3. Запускайте из корня проекта.
+Requires Node.js 24 and Python 3. Run from the repository root:
 
 ```sh
 npm ci
@@ -55,4 +55,4 @@ npm run demo
 python3 -m py_compile scripts/media/*.py
 ```
 
-Демо запускает собранный Worker в Miniflare с локальной D1. Telegram и приёмник событий dot работают как имитаторы. После установки зависимостей сеть и ключи не нужны. Демо проверяет привязку, описание темы, повтор после ошибки 503 и защиту от двойного ответа.
+The demo runs the compiled Worker in Miniflare with a local D1 database. Telegram and the dot event receiver are mocked locally. After installing dependencies, no network access or tokens are needed. The demo verifies pairing, topic briefs, retry after HTTP 503, and duplicate-reply suppression.
