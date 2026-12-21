@@ -82,8 +82,9 @@ interface Context extends Options {
 }
 
 const ack = () => new Response(null, { status: 200 });
-const original = (m: Message) => !['forward_origin', 'forward_date', 'forward_from', 'quote', 'external_reply',
-  'reply_to_message', 'business_connection_id', 'edit_date', 'sender_chat', 'via_bot'].some(key => key in m);
+const original = (m: Message, allowReply = false) =>
+  (allowReply || !('reply_to_message' in m)) && !['forward_origin', 'forward_date', 'forward_from', 'quote', 'external_reply',
+    'business_connection_id', 'edit_date', 'sender_chat', 'via_bot'].some(key => key in m);
 
 async function bestEffort(c: Options & { token: string }, method: string, args: Record<string, unknown>) {
   await callTelegramApi(c.token, method, args, c).catch(() => {});
@@ -172,7 +173,7 @@ async function ensureTopic(c: Context, thread: number | null) {
 }
 
 async function command(c: Context, m: Message, id: number, name: string, argument: string) {
-  if (!original(m) || !await recordCommandAttempt(c.db, id, c.nowMs, 10000)) return;
+  if (!original(m, name === 'status') || !await recordCommandAttempt(c.db, id, c.nowMs, 10000)) return;
   const thread = m.message_thread_id ?? null;
   const route = destination(m.chat.id, thread);
   if (name === 'brief') {

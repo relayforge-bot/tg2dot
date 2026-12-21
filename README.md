@@ -34,7 +34,7 @@ Requires Sites with D1 and Secrets, MCP Events in the target dot conversation, a
 <a id="commands"></a>
 ## Commands
 
-Send commands as standalone messages at least 10 seconds apart. Forwarded messages, quotes, and replies do not trigger commands.
+Wait at least 10 seconds between commands. You can also send `/status` as a regular Telegram reply. The bot returns the queue status in the same topic. Send all other commands as standalone messages. Forwarded messages and replies with selected quotes do not trigger commands.
 
 | Command | Behavior |
 |---|---|

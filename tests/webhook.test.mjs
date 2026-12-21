@@ -35,6 +35,34 @@ test('only owner messages admitted; service, edited and replayed updates cannot 
   assert.equal(b.by('setMessageReaction')[0].body.reaction[0].emoji, '⚡');
 });
 
+test('owner can reply with /status in the same topic under the shared cooldown', async t => {
+  const b = await bridge(t);
+  await b.subscribe();
+  const reply = inThread(8, { text: '/status',
+    reply_to_message: { message_id: 5, from: { id: 123, is_bot: true }, text: '/drain' } });
+  for (const [i, patch] of [
+    { from: { id: 9, is_bot: false } }, { forward_origin: {} }, { forward_date: 1 },
+    { quote: { text: '/status', position: 0 } }, { external_reply: {} }, { via_bot: {} },
+    { text: '/brief change' }, { text: '/drain' }, { text: '/status extra' },
+  ].entries()) await post(b, 10 + i, { ...reply, ...patch });
+  assert.equal(b.by('sendMessage').length, 0);
+  await post(b, 20, reply);
+  assert.equal(b.by('sendMessage').length, 1);
+  const { chat_id, message_thread_id, text } = b.by('sendMessage')[0].body;
+  assert.equal(chat_id, 42);
+  assert.equal(message_thread_id, 8);
+  assert.match(text, /^Queue.*Pending.*Next retry/s);
+  await post(b, 21, { text: '/status' });
+  assert.equal(b.by('sendMessage').length, 1);
+  assert.equal(await b.first('SELECT * FROM messages'), null);
+  assert.equal(b.by('event').length, 0);
+
+  await resetCooldown(b);
+  await post(b, 22, inThread(8, { text: 'hello', reply_to_message: { message_id: 20, text: '/status' } }));
+  assert.equal(b.by('sendMessage').length, 1);
+  assert.equal(b.by('event').length, 1);
+});
+
 test('topic lifecycle watermark survives late service messages and display changes', async t => {
   const b = await bridge(t);
   const row = () => b.first("SELECT * FROM topics WHERE topic_key='thread:8'");
