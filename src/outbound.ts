@@ -53,12 +53,18 @@ function confirm(value: unknown, chat: number, thread: number | null, expectedId
   return result;
 }
 
+export async function requireOpenTopic(db: D1Database, topicKey: string) {
+  const topic = await getTopic(db, topicKey);
+  requireValid(!topic?.is_closed, 'topic_closed');
+}
+
 interface Operation {
   kind: 'reply' | 'complete' | 'notify' | 'artifact';
   key: string;
   hash: string;
   chat: number;
   thread: number | null;
+  topicKey: string;
   msg?: MessageRow;
   editId?: number;
   count?: number;
@@ -69,14 +75,18 @@ interface Operation {
 export async function sendOnce(db: D1Database, op: Operation, send: () => Promise<unknown>, opts: Options) {
   const now = opts.now ?? Date.now;
   const opKey = op.kind + ':' + op.key;
-  const { reserved, row } = await reserveOutbox(db, {
-    op_key: opKey, kind: op.kind, event_id: op.msg?.event_id, payload_hash: op.hash, created_at: now(),
-  });
-  if (!reserved) {
+  const replay = (row: NonNullable<Awaited<ReturnType<typeof getOutbox>>>) => {
     requireValid(row.payload_hash === op.hash, op.kind + '_already_attempted_with_other_payload');
     return { ok: row.status === 'sent', status: row.status, replayed: true,
       telegram_message_id: row.telegram_message_id, error: row.error_code ?? undefined };
-  }
+  };
+  const existing = await getOutbox(db, opKey);
+  if (existing) return replay(existing);
+  await requireOpenTopic(db, op.topicKey);
+  const { reserved, row } = await reserveOutbox(db, {
+    op_key: opKey, kind: op.kind, event_id: op.msg?.event_id, payload_hash: op.hash, created_at: now(),
+  });
+  if (!reserved) return replay(row);
   const timed = op.kind === 'reply' || op.kind === 'artifact';
   if (op.msg && timed) {
     await updateMessageProgress(db, op.msg.event_id, JSON.stringify({ stopped: true, reason: op.kind + '_reserved' }));
@@ -145,7 +155,7 @@ export async function sendOrCompleteReply(db: D1Database, token: string, eventId
   const { content, send } = prepareText(token, chat, msg.thread_id, payload, opts, editId);
   const kind = editId ? 'complete' : 'reply';
   const hash = await sha256Hex(JSON.stringify({ kind, eventId, content }));
-  return sendOnce(db, { kind, key: eventId, hash, chat, thread: msg.thread_id, msg, editId }, send, opts);
+  return sendOnce(db, { kind, key: eventId, hash, chat, thread: msg.thread_id, topicKey: msg.topic_key, msg, editId }, send, opts);
 }
 
 export async function sendOwnerMessage(db: D1Database, token: string, notificationKey: string,
@@ -156,10 +166,9 @@ export async function sendOwnerMessage(db: D1Database, token: string, notificati
   const topic = await getTopic(db, topicKey);
   const thread = topic?.thread_id ?? null;
   requireValid(topicKeyFor(thread) === topicKey, 'topic_not_found');
-  requireValid(!topic?.is_closed, 'topic_closed');
   const { content, send } = prepareText(token, chat, thread, payload, opts);
   const hash = await sha256Hex(JSON.stringify({ topicKey, content }));
-  return sendOnce(db, { kind: 'notify', key: notificationKey, hash, chat, thread }, send, opts);
+  return sendOnce(db, { kind: 'notify', key: notificationKey, hash, chat, thread, topicKey }, send, opts);
 }
 
 interface ProgressOptions extends Options {
@@ -178,6 +187,7 @@ export async function updateResponseStatus(db: D1Database, token: string, eventI
     return { ok: true, stopped: true, reason };
   }
   requireValid(action === 'begin' || action === 'keep', 'invalid_action');
+  await requireOpenTopic(db, msg.topic_key);
   const now = (opts.now ?? Date.now)();
   const prior = JSON.parse(msg.progress_json ?? '{}');
   const keys = ['reply:' + eventId, 'artifact:' + eventId];
@@ -240,6 +250,7 @@ export async function requestOrConsumeApproval(db: D1Database, token: string, ev
     return { ok: false, status, error: 'approval_' + status };
   }
   requireValid(action === 'request', 'invalid_action');
+  await requireOpenTopic(db, msg.topic_key);
   const { description, ttl_seconds = 300 } = input;
   requireValid(validText(description, 512), 'invalid_description');
   requireValid(Number.isInteger(ttl_seconds) && ttl_seconds >= 30 && ttl_seconds <= 900, 'invalid_ttl');

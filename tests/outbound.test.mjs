@@ -188,3 +188,32 @@ test('an artifact reservation fences progress even before the progress marker is
   assert.equal((await status(b, 'begin')).error, 'progress_stopped');
   assert.equal(b.calls.length, 0);
 });
+
+test('closed topics reject outbound operations before reservation while preserving replays', async t => {
+  const b = await bridge(t);
+  await b.seed('e', 9);
+  await b.run("INSERT INTO topics(topic_key,thread_id,is_closed,updated_at) VALUES('thread:9',9,1,1)");
+  assert.equal((await status(b, 'begin')).error, 'topic_closed');
+  assert.equal((await b.tool('telegram_request_approval', { event_id: 'e', action: 'request', description: 'Deploy' })).error, 'topic_closed');
+  assert.equal((await reply(b)).error, 'topic_closed');
+  assert.equal(b.calls.length, 0);
+  assert.equal(await b.first('SELECT * FROM outbox'), null);
+  assert.equal(await b.first('SELECT * FROM approvals'), null);
+
+  await b.run("UPDATE topics SET is_closed=0 WHERE topic_key='thread:9'");
+  const first = await reply(b);
+  assert.equal(first.status, 'sent');
+
+  await b.run("UPDATE topics SET is_closed=1 WHERE topic_key='thread:9'");
+  assert.equal((await reply(b, { action: 'complete', text: 'edited' })).error, 'topic_closed');
+  assert.equal(await b.first("SELECT * FROM outbox WHERE op_key='complete:e'"), null);
+  const replayed = await reply(b);
+  assert.equal(replayed.replayed, true);
+  assert.equal(replayed.telegram_message_id, first.telegram_message_id);
+  assert.equal(b.by('sendMessage').length, 1);
+
+  await b.run("UPDATE topics SET is_closed=0 WHERE topic_key='thread:9'");
+  const edited = await reply(b, { action: 'complete', text: 'edited' });
+  assert.equal(edited.status, 'sent');
+  assert.equal(b.by('editMessageText').length, 1);
+});

@@ -178,6 +178,6 @@ export async function sendArtifact(db: D1Database, token: string, eventId: strin
     });
     form.set('media', JSON.stringify(media));
   }
-  return sendOnce(db, { kind: 'artifact', key: eventId, hash, chat, thread: msg.thread_id, msg, count: files.length },
+  return sendOnce(db, { kind: 'artifact', key: eventId, hash, chat, thread: msg.thread_id, topicKey: msg.topic_key, msg, count: files.length },
     () => callTelegramApi(token, method, form, opts), opts);
 }

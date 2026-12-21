@@ -162,3 +162,15 @@ test('video requires a supported brand and complete top-level boxes; Opus must s
   assert.equal(await b.first('SELECT * FROM outbox'), null);
   assert.equal(b.calls.length, 0);
 });
+
+test('sendArtifact rejects closed topics before reservation and succeeds after reopening', async t => {
+  const b = await bridge(t);
+  await b.seed('e', 8);
+  await b.run("INSERT INTO topics(topic_key,thread_id,is_closed,updated_at) VALUES('thread:8',8,1,1)");
+  assert.equal((await send(b, [file('application/pdf', pdf)])).error, 'topic_closed');
+  assert.equal(await b.first('SELECT * FROM outbox'), null);
+  assert.equal(b.calls.length, 0);
+  await b.run("UPDATE topics SET is_closed=0 WHERE topic_key='thread:8'");
+  assert.equal((await send(b, [file('application/pdf', pdf)])).status, 'sent');
+  assert.equal(b.by('sendDocument').length, 1);
+});
