@@ -1,149 +1,58 @@
-<p align="center">
-  <img src="docs/assets/tg2dot.svg" width="100%" alt="tg2dot — ваш dot в Telegram">
-</p>
+# tg2dot v2
 
-<p align="center">
-  <a href="https://github.com/sernote/tg2dot/releases/tag/v1"><img src="https://img.shields.io/badge/release-v1-186759" alt="Релиз v1"></a>
-  <a href="https://github.com/sernote/tg2dot/actions/workflows/verify.yml"><img src="https://github.com/sernote/tg2dot/actions/workflows/verify.yml/badge.svg?branch=main" alt="Проверка main"></a>
-  <a href="docs/DEVELOPMENT.md"><img src="https://img.shields.io/badge/Node.js-24-32744b" alt="Node.js 24"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-276693" alt="MIT"></a>
-</p>
+Message your Telegram bot to continue the conversation with the same dot in ChatGPT. For example, set a topic brief like "Trip to Kazan", send a ticket, and ask when to leave. Your dot receives the question, the topic brief, and the attachment, and replies in the same topic.
 
-<p align="center">
-  <a href="#setup">Установка</a> · <a href="#demo">Демо</a> · <a href="#commands">Команды</a> · <a href="docs/TROUBLESHOOTING.md">Помощь</a> · <a href="docs/README.en.md">English</a>
-</p>
+The bridge runs on a single ChatGPT Site — one Cloudflare Worker, one D1 database, and one secret (`TELEGRAM_BOT_TOKEN`). There are zero runtime dependencies. v2 is ~2,100 lines of strict TypeScript, down from ~9,500 lines and 3–4 runtimes in v1.
 
-**Пишите своему dot прямо из Telegram.** Отправьте боту билет и спросите, во сколько выйти из дома. Тот же dot, с которым вы планировали поездку, получит вопрос и файл. Ответ придёт в исходную тему.
+## Setup in two messages to dot
 
-Для поездок и рабочих отчётов можно завести разные темы. У каждой есть своё описание и очередь. Все они ведут в один разговор dot.
+1. In the target dot conversation, write: "Install tg2dot from https://github.com/sernote/tg2dot on branch `v2` following [AGENTS.md](AGENTS.md)." Your dot will deploy a private Site with D1 and pin it to your account.
+2. Get a bot token from [BotFather](https://t.me/BotFather). Open [Sites](https://chatgpt.com/sites) → the project created by dot → **Settings → Secrets**. Add `TELEGRAM_BOT_TOKEN`. Tell dot: "Token added. You may make the Site public for Telegram and connect the bot." Do not paste the token in chat.
+3. Your dot will republish the Site, switch its audience to public, subscribe to `telegram.message` via MCP Events, and configure the webhook. Open the private link from dot and tap **Start** in Telegram. The link expires in 15 minutes and binds your chat immediately.
 
-<a id="demo"></a>
-## Один вопрос, один ответ
+Setup requires Sites with D1 and Secrets, MCP Events in this conversation, and an unused bot. Approve platform prompts as they appear. See [SECURITY.md](SECURITY.md) for the threat model and incident response.
 
-<picture>
-  <source media="(max-width: 680px)" srcset="docs/assets/conversation-mobile.svg">
-  <img src="docs/assets/conversation.svg" width="100%" alt="Демонстрация. Поезд в 18:40, выход в 18:00. После потери подтверждения фоновая задача проверяет статус. В теме остаётся один ответ.">
-</picture>
+## Telegram commands
 
-[**Попробуйте интерактивное демо**](docs/demo.html) · [**Подключите свой Telegram**](#setup)
+Send commands as standalone messages at least 10 seconds apart.
 
-На странице `docs/demo.html` нажмите **Download raw file** и откройте скачанный файл в браузере. Пройдите через сбой связи, соберите фото и видео в альбом, переключите меню и подтвердите или отклоните действие. Это автономная модель интерфейса с готовыми ответами.
+| Command | Behavior |
+|---|---|
+| `/start` | Binds the chat via a one-time link. After binding, opens help |
+| `/help` | Shows commands and inline menu buttons |
+| `/brief` | Shows the topic brief. `/brief Trip to Kazan` saves it for future messages; `/brief -` clears it |
+| `/status` | Shows queue status across topics and time until the next retry |
+| `/drain` | Retries delivery for up to three ready messages across topics, including failed heads |
 
-<details>
-<summary>Проверить доставку на настоящем коде моста</summary>
+`⚡` means the bridge saved the message. `👀` means dot read it. Reactions may be unavailable in some clients.
 
-В чистой копии с Node.js 24 выполните
+## Capabilities and limits
+
+| Area | Supported in v2 |
+|---|---|
+| Private chat & topics | One owner, one bot, one dot conversation. Each topic has its own queue and a brief up to 320 UTF-16 units |
+| Text | Plain replies up to 4,000 UTF-16 units, one-time refinement via edit, typing indicator, and drafts |
+| Formatting | Bot API 10.3 rich messages — headings, lists, quotes, code, links, tables, and collapsible details |
+| Incoming files | Up to 10 MiB per file. Photos, documents, voice messages, audio, video, and video notes. Albums expose up to 10 accepted items |
+| Outgoing files | Up to 1 MiB per file or full 2–10 file album. PNG, JPEG, and MP4 can be mixed; PDFs group separately; Ogg Opus sends individually. Captions up to 1,024 UTF-16 units |
+| Approvals | One decision for a described action. Buttons expire after 30 seconds to 15 minutes |
+| Notifications | Owner-approved notifications to an open topic, with duplicate protection |
+| Local media helpers | [Python scripts](scripts/media/) for offline speech-to-text, voice prep, video prep, and attachment extraction. Run separately with local tools and models |
+
+v2 keeps the user-facing workflows of v1 while simplifying delivery recovery. Instead of Telegram Serverless background tasks, it uses Telegram webhook retries and opportunistic draining on authenticated dot calls. If a message stays queued, check `/status` and send `/drain`. Ambiguous outbound sends remain fenced against automatic retry.
+
+## Local verification
+
+Requires Node.js 24 and Python 3. Run from the repository root:
 
 ```sh
-git clone https://github.com/sernote/tg2dot.git
-cd tg2dot
-node tools/demo.mjs
+npm ci
+npm run typecheck
+npm run build
+npm run validate
+npm test
+npm run demo
+python3 -m py_compile scripts/media/*.py
 ```
 
-Команда запускает обработчик Telegram, Receiver и Sender с временной SQLite. Она имитирует потерю подтверждения и перезапуск Receiver, затем запускает код фоновой задачи. Отправка и ответ dot смоделированы. Аккаунты, токены и `npm install` не нужны.
-
-```text
-01  Telegram    /brief Поездка в Казань
-02  Receiver    Событие принято. Имитируем потерю подтверждения.
-03  Очередь     /status показывает сверку. /drain не отправляет копию.
-04  Tasks       После перезапуска фоновая задача проверила подпись. Событие одно.
-05  Вопрос      Поезд в 18:40. Когда выйти, если идти 25 минут и нужен запас 15 минут?
-06  Ответ       Выходите в 18:00. Будете на вокзале в 18:25.
-07  Sender      Повторный вызов вернул прежний результат. В теме один ответ.
-```
-
-</details>
-
-<a id="setup"></a>
-## Подключите своего dot
-
-Вставьте в тот разговор dot, куда должны приходить сообщения из Telegram.
-
-```text
-Установи мне tg2dot из https://github.com/sernote/tg2dot по тегу v1 и инструкции AGENTS.md.
-Проверь доступы и продолжи с того места, где остановились.
-Позови меня для ключей и подтверждений или если что-то мешает.
-Проверь подключение без тестовой переписки.
-```
-
-**Ключи.** dot пришлёт название приватного проекта и ссылки на [BotFather](https://t.me/BotFather) и [Sites](https://chatgpt.com/sites). За один заход можно добавить оба ключа. Ключ Serverless позволяет публиковать код и менять настройки проекта. Решение об этом доступе принимаете вы. Ключи вводите только в защищённых полях.
-
-**Личный чат.** Откройте ссылку от dot и нажмите **«Старт»** у своего бота. Вернитесь в dot и подтвердите привязку и нужные доступы. Дальше dot подключит приём сообщений и проверит работу сервисов. Подтвердите действия в карточках платформы.
-
-**Первый вопрос.** Пишите боту, когда понадобится. После первого ответа в приватном Sender появятся отметка «Обмен подтверждён» и время ответа, если Telegram передал обе отметки времени.
-
-Понадобятся бот, пустой проект Telegram Serverless с фоновыми задачами, два приватных Sites с D1 и доступ к MCP Events в вашем dot. Если установка остановилась на `Unknown tool` или OAuth, [её можно продолжить](docs/UPGRADE.md#resume-100) без второго подключения.
-
-[Для владельца](START-HERE.md) · [Для dot](AGENTS.md) · [Установка](docs/SETUP.md) · [Безопасность](SECURITY.md)
-
-<a id="commands"></a>
-## Команды в Telegram
-
-Отправляйте команду отдельным сообщением. Бот принимает команды только от проверенного владельца, с общим интервалом **10 секунд**. Пересылки, цитаты и ответы на сообщения для команд не подходят.
-
-| Команда | Что произойдёт |
-|---|---|
-| `/start` или `/help` | Откроет справку с кнопками «Очередь» и «Справка». В теме доступна кнопка «Тема» |
-| `/brief Поездка в Казань` | Сохранит описание открытой темы для следующих сообщений |
-| `/brief` или `/brief -` | Покажет описание или удалит его |
-| `/status` | Покажет очередь по всем темам, включая блокировки, передачу, сверку и время ближайшей фоновой проверки |
-| `/drain` | За один проход попробует передать до трёх новых сообщений, готовых к доставке |
-
-**⚡** означает, что сообщение сохранено в очереди. **👀** появляется, когда dot начинает обработку после чтения. Реакции могут быть недоступны. Пустая очередь не означает, что задача завершена.
-
-Если связь прервалась, мост проверит доставку сразу и при необходимости запросит фоновую задачу Telegram. При неопределённом результате он сохранит очередь и проверит подпись перед новой попыткой. При блокировке попросите dot проверить доставку. [Как работает восстановление](docs/RECOVERY.md)
-
-## Возможности и границы
-
-| Сценарий | Что поддерживается |
-|---|---|
-| Личная переписка | Один проверенный владелец, приватный чат и его темы. Группы и гости не поддерживаются |
-| Входящий текст | До 16 384 единиц UTF-16 с учётом отдельного ограничения размера JSON |
-| Входящие файлы | Фото, документы, аудио, видео и видеосообщения до 10 МиБ на файл |
-| Альбомы | До 10 уже полученных элементов в исходном порядке. Поздние части появятся при следующем чтении |
-| Голосовые | [Локальное распознавание](docs/ATTACHMENTS.md) до 20 минут с отдельной моделью. Ответ голосом из WAV или текста |
-| Ответы | Текст с форматированием, PDF, PNG, JPEG, MP4 или Ogg Opus. До 1 МиБ на файл или весь исходящий альбом |
-| Подтверждения | Кнопки «Подтвердить» и «Отклонить» для одного показанного действия. Срок от 30 секунд до 15 минут |
-| Уведомления | По договорённости с владельцем, в проверенную тему, со стабильным ключом |
-
-[Файлы, видео и голос](docs/ATTACHMENTS.md) · [Ограничения](docs/LIMITATIONS.md) · [Что проверено](VALIDATION.md)
-
-## Как возвращается ответ
-
-```mermaid
-sequenceDiagram
-    participant T as Telegram · тема
-    participant N as Telegram Serverless
-    participant R as Receiver
-    participant D as Ваш dot
-    participant S as Приватный Sender
-    T->>N: Сообщение владельца
-    N->>R: Из очереди с подписью
-    R->>D: telegram.message
-    D->>R: Чтение по event_id
-    R-->>D: Сообщение и квитанция
-    D->>S: Ответ с квитанцией
-    S->>N: Проверенный маршрут
-    N-->>T: Ответ в ту же тему
-```
-
-Мост сохраняет порядок сообщений внутри темы. Адрес ответа определяет подписанная квитанция. Название темы, описание и цитаты не дают права изменить получателя. Если тема закрыта, ответ не уйдёт в General. При потере подтверждения мост сверяет статус и сохраняет запрет на повтор, пока исход неизвестен.
-
-## Для разработки
-
-Для полной локальной проверки нужны Node.js 24, Python 3.9+, FFmpeg с ffprobe и доступ к npm или заполненный кеш. Выполните в чистой копии репозитория до настройки.
-
-```sh
-python3 tools/verify-release.py
-```
-
-Проверка создаёт две временные упаковки, сравнивает их побайтно, настраивает тестовую копию и запускает сборку, валидацию и тесты обоих компонентов. [GitHub Actions](.github/workflows/verify.yml) проверяет изменения без публикации и рабочих секретов.
-
-| Задача | Где читать |
-|---|---|
-| Найти причину задержки | [Диагностика](docs/TROUBLESHOOTING.md) · [Реакции](docs/STATUS-LIFECYCLE.md) · [Ограничения](docs/LIMITATIONS.md) |
-| Разобраться в коде | [Архитектура](docs/ARCHITECTURE.md) · [Инструкция dot](docs/AGENT-HANDOFF.md) |
-| Внести изменение | [Участие](CONTRIBUTING.md) · [Разработка](docs/DEVELOPMENT.md) · [Проверки](VALIDATION.md) |
-| Посмотреть историю | [Изменения](CHANGES.md) · [Происхождение](PROVENANCE.md) · [Сверка установки](docs/SYNC-2026-11-10.md) |
-
-[MIT](LICENSE) © 2026 sernote · [Лицензии зависимостей](LICENSE-NOTICE.md)
+The demo runs the compiled Worker in Miniflare with a local D1 database. Telegram and the dot event receiver are mocked locally. After installing dependencies, no network access or tokens are needed. The demo verifies pairing, topic briefs, retry after HTTP 503, and duplicate-reply suppression.

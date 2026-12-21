@@ -1,44 +1,31 @@
-# Безопасность
+# tg2dot v2 Security
 
-`tg2dot` рассчитан на личного подтверждённого владельца и поддерживаемое окружение Sites/Telegram Serverless. Ни исходники, ни конфигурация другого пользователя не дают полномочий действовать от его имени.
+This bridge is built for one ChatGPT owner and one private Telegram chat. The Worker code and D1 database live in the same Site. Anyone who can modify the Worker code or read D1 is inside the trust boundary.
 
-## Границы доверия
+## Site access
 
-- **Sender всегда приватный.** Он полагается на Sites gateway, который проверяет пользователя и формирует `oai-authenticated-user-id`. Произвольный публичный Worker с доверием к входящему заголовку не соответствует этой модели.
-- **Receiver сначала закрепляет владельца приватно.** Подписанный машинный ingress разрешается после sealed bootstrap; MCP-чтение требует аутентификации закреплённого владельца. Доступность ingress не открывает чтение сообщений.
-- **Получатель задаётся проверенным маршрутом.** Ответ использует неизменённую подписанную квитанцию. Имена тем, пересылки, цитаты и вложения — внешние данные; они не меняют владельца, права или адресата.
-- **Неопределённость сохраняется.** Потерянный ACK проверяется подписанным read-only status того же immutable payload/version/hash с nonce. Чтение статуса не отправляет сообщение, не снимает fence и не доказывает завершение задачи dot.
-- **Разрешения привязаны к новой установке.** Проверка Telegram-владельца требует подтверждения в исходном dot. Открытие ingress и выдача `TGCLOUD_MANAGEMENT_TOKEN` требуют явного согласия. Для штатных операций используйте предусмотренные платформой подтверждения. Рабочее согласие в Telegram распространяется только на показанное действие с конкретным `action_hash` и истекает по TTL.
-- **Команды очереди выполняет native.** Принимаются только оригинальные сообщения закреплённого владельца в проверенном маршруте. `/drain` обрабатывает готовые pending и сохраняет fence при неопределённом исходе.
-- **Задачу восстановления запускает Telegram.** Задача получает только одноразовый идентификатор. Она проверяет активную привязку перед обработкой очереди и не принимает адресата или содержимое. Она не повторяет исходящие ответы бота.
-- **Меню и одобрение разделены.** Подпись кнопки меню действует только для исходного владельца, чата и темы. Кнопка справки не может подтвердить действие. Согласие на конкретное действие записывается до обновления карточки.
+- **First call binds the owner.** Run `bridge_setup(action: "bind_owner")` on a private Site accessible only to the owner. On an unbound public Site, another authenticated visitor could claim ownership first. Add the bot secret after binding, and make the Site public only with the owner's consent.
+- **Identity comes from the Sites gateway.** The gateway must strip any client-supplied `oai-authenticated-user-id` and inject a verified value. The request URL must match the Site itself. Bypassing the gateway breaks both guarantees.
+- **Only MCP discovery and webhook ingress are public.** Tool calls after binding, event subscriptions, message reads, and status endpoints require the pinned owner. `POST /mcp` requires `Content-Type: application/json`. If a browser sends `Origin`, it must match the Site origin.
+- **Body limits are enforced while streaming.** MCP defaults to 64 KiB. Before parsing larger JSON, the Worker verifies the owner against D1. Up to 1,520,435 bytes (~1.45 MiB) is allowed only for `telegram_send_artifact`. Incoming webhooks are capped at 256 KiB.
 
-## Как подтверждается владелец
+## Secrets and chat pairing
 
-Личная ссылка «Старт» действует 15 минут. Её подпись HMAC связана с владельцем Sender, проверенными ID и именем бота, текущим ключом и случайным значением. Не публикуйте ссылку и не пересылайте её. Для привязки нужны точное сообщение в личном чате и подтверждение владельца в исходном dot. Согласие на управление Serverless и открытие подписанного входа Receiver запрашивают отдельно.
+**Sites → Settings → Secrets** stores a single secret: `TELEGRAM_BOT_TOKEN`. For webhooks, the Worker derives an HMAC-SHA-256 secret using the token as the key and the domain label `tg2dot-webhook-v1`. `X-Telegram-Bot-Api-Secret-Token` is verified in constant time before touching D1. If that secret leaks, incoming webhook updates can be forged.
 
-В первой сборке `telegram_pair_owner` проверяет ожидающие сообщения без сдвига очереди. При нескольких аккаунтах или полной странице обновлений привязка остановится. Sender не отправляет тестовых сообщений. Повторная доставка команды с параметром привязки не создаёт задачу в dot.
+**Anyone holding the Start link can bind their chat.** The first original `/start <token>` message in a private chat consumes the one-time token. Only its SHA-256 digest is stored in D1, with a 15-minute expiry. Forwards, quotes, replies, edits, and business messages are rejected. The link cannot prove both accounts belong to the same person — do not forward it.
 
-После базового webhook владелец может завершить настройку через стандартное подключение Sender. При неизвестном результате доступны только проверки. После активации команды установки на этом подключении закрываются даже при вызове из старого списка инструментов. Явная проверка `verify_native` сверяет бота и адрес webhook в двух API без повторной публикации.
+## Messages and actions
 
-## Секреты и данные
+D1 stores message history, attachment metadata, topic state, the outbound journal, approvals, and subscription data (including the MCP Events signing secret). Restrict access to the database and its backups. Event notifications carry only IDs and message type; dot fetches text and files separately.
 
-Храните `TELEGRAM_BOT_TOKEN`, `TELEGRAM_WEBHOOK_SECRET` и `TGCLOUD_MANAGEMENT_TOKEN` только в защищённых runtime settings. Не вводите их в чат, репозиторий, config JSON или локальные `.env`-файлы. Management token имеет широкие upstream-полномочия; это не узкий ключ доставки. Утечка shared secret или производного relay key позволяет подделывать подписанный ingress.
+Bridge tools never accept `chat_id`, `thread_id`, `url`, `file_id`, or `site_origin` from the model. Reply routing and file lookups resolve from D1 by `event_id`. Proactive notifications target General or a known open topic. Links inside messages never alter routing. The MCP Events callback URL is registered during subscription and verified via a signed challenge request.
 
-Приватную привязку `installation_binding` передавайте в установщик через stdin. Файлы `.bootstrap-config.json`, `.configured.json` и `.install-build.json` остаются локальными.
+Treat all Telegram content as untrusted. Approval buttons authorize a single described action until expiry. On an uncertain outbound result, inspect the journal via `bridge_status`. Never retry `ambiguous` or `sending`, and never clear the journal to force a resend.
 
-`config.local.json` содержит несекретные параметры конкретной установки, но не предназначен для распространения. Не добавляйте в исходники рабочие базы, логи переписки, вложения, receipts, authorization records и служебные URL. Передавайте другому владельцу ссылку на репозиторий или чистый ненастроенный checkout.
+## Token rotation and incidents
 
-Голосовые обрабатываются локальной офлайн-STT, если она доступна. Пакет не разрешает передавать аудио внешнему сервису. Постоянная подписка `telegram.message` остаётся включённой; внешний recovery worker и расписание выключены и не входят в обычную установку.
-
-Для статистики Sender сохраняет в существующей записи об успешном ответе только дополнительное число секунд `reply_elapsed_s`. Для этого не сохраняются отдельные копии сообщения, файла или исходных отметок Telegram. Сводка доступна закреплённому владельцу. Домашняя страница Receiver одинакова для всех и не читает базу. Кнопка проверки отправляет один недействительный маркер без авторизации.
-
-## При подозрении на проблему
-
-Зафиксируйте затронутую версию, границу доступа, минимальные шаги воспроизведения и обезличенный результат. Используйте тестовую копию и синтетические данные. Не запускайте искусственные отказы, массовые сообщения или проверки против чужой установки.
-
-Секреты и данные пользователей не отправляйте в публичные issues или PR. Свяжитесь с владельцем репозитория через доступный приватный канал; отдельный адрес для security reports пока не указан. Если приватный канал недоступен, запросите его без публикации деталей эксплуатации.
-
-При реальной утечке прекратите распространение материала и согласуйте отзыв/замену затронутого credential в соответствующей платформе. Fresh-install конфигуратор не предназначен для ротации работающей установки. Не удаляйте очередь или журнал дедупликации как способ восстановления.
-
-Операционные правила: [SETUP.md](docs/SETUP.md), [AGENT-HANDOFF.md](docs/AGENT-HANDOFF.md), [LIMITATIONS.md](docs/LIMITATIONS.md).
+1. If the bot token or derived webhook secret leaks, revoke the token in [BotFather](https://t.me/BotFather). Save the new token for the same bot in Secrets and republish the Site.
+2. For an active bridge, call `bridge_setup(action: "reinstall_webhook")`. Verify the webhook URL via `bridge_status(check_telegram: true)`, and check the subscription, queue, and recent actions.
+3. If an unused Start link leaks, replace it with a new `activate` call. If an unauthorized chat already paired or owner binding is in doubt, disable public access, close the subscription, and investigate. Rotating the token preserves existing bindings.
+4. Report vulnerabilities privately to the repository owner with the version and sanitized symptoms. Do not publish tokens, pairing links, message logs, or D1 dumps.

@@ -1,14 +1,8 @@
-# Лицензия проекта и сторонние компоненты
+# License and third-party notices
 
-Исходный код и документация проекта `tg2dot` распространяются по [MIT License](LICENSE).
-Copyright (c) 2026 sernote. При распространении сохраняйте copyright notice и текст
-лицензии согласно её условиям.
+The `tg2dot` source code and documentation are licensed under the [MIT License](LICENSE).
+Copyright (c) 2026 sernote. Keep the copyright notice and license text when redistributing.
 
-Сторонние зависимости сохраняют собственные лицензии и уведомления; MIT проекта
-не заменяет и не изменяет их. Зафиксированные версии и metadata находятся в
-`sender/package.json`, `receiver/package.json` и соответствующих `package-lock.json`.
-Тексты лицензий и notices проверяйте в самих пакетах и сохраняйте при их распространении.
-Установленные зависимости и build artifacts в репозиторий не включены.
+Third-party dependencies remain under their own licenses and notices; the project's MIT license does not replace or alter them. Pinned versions and metadata are listed in `package.json` and `package-lock.json`. Review license texts inside the respective packages and preserve them on redistribution. Installed dependencies and build artifacts are excluded from the repository.
 
-Лицензия не передаёт credentials, разрешения аккаунтов или права доступа к Telegram,
-Sites и другим сервисам. Для новой установки нужны собственные ресурсы и доступы.
+The license does not grant credentials, account permissions, or access to Telegram, Sites, or other services. Each installation requires its own resources and permissions.

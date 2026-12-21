@@ -1,0 +1,47 @@
+{
+  "provenance": {
+    "kind": "synthetic fixtures derived from official documented schemas, not a captured live response",
+    "reviewed_at": "2026-10-25",
+    "api_version": "10.3",
+    "api": "https://core.telegram.org/bots/api#inputrichmessage",
+    "classes": ["RichText", "RichTextBold", "RichTextItalic", "RichTextCode", "RichTextUrl", "InputRichBlockParagraph", "InputRichBlockSectionHeading", "InputRichBlockPreformatted", "InputRichBlockDivider", "InputRichBlockList", "InputRichBlockListItem", "InputRichBlockBlockQuotation", "InputRichBlockTable", "RichBlockTableCell", "InputRichBlockDetails", "RichMessage", "RichBlockListItem"],
+    "serializer": "https://github.com/tdlib/telegram-bot-api/blob/master/telegram-bot-api/Client.cpp#L894-L1000",
+    "list_defaults": "https://github.com/tdlib/td/blob/master/td/telegram/WebPageBlock.cpp#L1277-L1449",
+    "sdk": "tgcloud-cli 0.2.0 vendored tgcloud-sdk.md lines 298-315: transparent dynamic Proxy, unwrapped result; no rich normalization layer",
+    "normalization": "RichText string/array segmentation is representational. Unordered labels are U+2022; ordered items explicitly use type 1 and one-based value. Closed details omit is_open; table cells use explicit left/top alignment and no spans. Unknown fields/marks or changed defaults fail closed."
+  },
+  "blocks": [
+    {"type":"heading","size":2,"text":[{"type":"text","text":"Summary 🌿"}]},
+    {"type":"table","cells":[[[{"type":"text","text":"Plan"}],[{"type":"strong","children":[{"type":"text","text":"Done"}]}]],[[{"type":"text","text":"Test"}],[{"type":"text","text":"Yes"}]]]},
+    {"type":"details","summary":[{"type":"text","text":"Details"}],"is_open":false,"blocks":[{"type":"paragraph","text":[{"type":"emphasis","children":[{"type":"text","text":"Verified"}]}]}]},
+    {"type":"list","ordered":true,"items":[{"blocks":[{"type":"paragraph","text":[{"type":"text","text":"Check"}]},{"type":"list","ordered":false,"items":[{"blocks":[{"type":"paragraph","text":[{"type":"text","text":"Locally"}]}]}]}]},{"blocks":[{"type":"paragraph","text":[{"type":"text","text":"Done"}]}]}]},
+    {"type":"pre","text":"const x = 1;","language":"js"},
+    {"type":"quote","blocks":[{"type":"paragraph","text":[{"type":"code","children":[{"type":"text","text":"code"}]},{"type":"text","text":" "},{"type":"link","url":"https://example.com/","children":[{"type":"text","text":"Link"}]}]}]},
+    {"type":"divider"}
+  ],
+  "input": {
+    "blocks": [
+      {"type":"heading","size":2,"text":["Summary 🌿"]},
+      {"type":"table","cells":[[{"text":["Plan"],"align":"left","valign":"top"},{"text":[{"type":"bold","text":["Done"]}],"align":"left","valign":"top"}],[{"text":["Test"],"align":"left","valign":"top"},{"text":["Yes"],"align":"left","valign":"top"}]]},
+      {"type":"details","summary":["Details"],"blocks":[{"type":"paragraph","text":[{"type":"italic","text":["Verified"]}]}]},
+      {"type":"list","items":[{"type":"1","value":1,"blocks":[{"type":"paragraph","text":["Check"]},{"type":"list","items":[{"blocks":[{"type":"paragraph","text":["Locally"]}]}]}]},{"type":"1","value":2,"blocks":[{"type":"paragraph","text":["Done"]}]}]},
+      {"type":"pre","text":"const x = 1;","language":"js"},
+      {"type":"blockquote","blocks":[{"type":"paragraph","text":[{"type":"code","text":["code"]}," ",{"type":"url","url":"https://example.com/","text":["Link"]}]}]},
+      {"type":"divider"}
+    ],
+    "skip_entity_detection":true
+  },
+  "message": {
+    "message_id":702,"date":1792926000,"chat":{"id":10001,"type":"private"},
+    "rich_message":{"blocks":[
+      {"type":"heading","size":2,"text":"Summary 🌿"},
+      {"type":"table","cells":[[{"text":"Plan","align":"left","valign":"top"},{"text":{"type":"bold","text":"Done"},"align":"left","valign":"top"}],[{"text":"Test","align":"left","valign":"top"},{"text":"Yes","align":"left","valign":"top"}]]},
+      {"type":"details","summary":"Details","blocks":[{"type":"paragraph","text":{"type":"italic","text":"Verified"}}]},
+      {"type":"list","items":[{"label":"1.","type":"1","value":1,"blocks":[{"type":"paragraph","text":"Check"},{"type":"list","items":[{"label":"•","blocks":[{"type":"paragraph","text":"Locally"}]}]}]},{"label":"2.","type":"1","value":2,"blocks":[{"type":"paragraph","text":"Done"}]}]},
+      {"type":"pre","text":"const x = 1;","language":"js"},
+      {"type":"blockquote","blocks":[{"type":"paragraph","text":[{"type":"code","text":"code"}," ",{"type":"url","url":"https://example.com/","text":"Link"}]}]},
+      {"type":"divider"}
+    ]}
+  },
+  "plain": "Summary 🌿\n\nRow 1: Plan | Done\nRow 2: Test | Yes\n\nDetails\nVerified\n\n1. Check\n  • Locally\n2. Done\n\nconst x = 1;\n\n> code Link (https://example.com/)\n\n—"
+}
