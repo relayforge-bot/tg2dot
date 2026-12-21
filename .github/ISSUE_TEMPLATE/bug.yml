@@ -6,7 +6,7 @@ body:
     attributes:
       value: |
         Use synthetic data only. Do not post messages, attachments, tokens,
-        receipts, IDs, internal URLs, or full logs. For vulnerabilities, follow SECURITY.md.
+        secrets, pairing links, IDs, internal URLs, or full logs. For vulnerabilities, follow SECURITY.md.
   - type: dropdown
     id: area
     attributes:

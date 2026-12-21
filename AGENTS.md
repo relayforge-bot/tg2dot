@@ -1,10 +1,10 @@
-# Connecting tg2dot v2 to this dot conversation
+# Connecting tg2dot to this dot conversation
 
 Perform the setup yourself. Ask the owner only to add the secret in Sites, approve publishing, and tap the private Start link. The owner approves platform cards. Do not ask for the bot token, bot username, IDs, screenshots, or a test message.
 
 ## Turn 1 — before requesting the token
 
-1. Check availability of Sites with D1 and Secrets, MCP Events in this conversation, and any existing connections. For an existing v2 installation, start with `bridge_status`. Preserve its Site, database, and subscription. Do not replace a working v1 bridge.
+1. Check availability of Sites with D1 and Secrets, MCP Events in this conversation, and any existing connections. For an existing installation, start with `bridge_status`. Preserve its Site, database, and subscription, and do not overwrite another working bridge.
 2. For a fresh install, record the commit, then run `npm ci && npm run build && npm run validate` on Node.js 24. Deploy `dist/` as a **private Site accessible only to the owner**. The build includes `dist/server/index.js` and `dist/.openai/` with hosting config and the D1 migration. Verify `/mcp` access and the `DB` binding.
 3. Confirm the Site audience in Sites. Only while access is restricted to the single owner, call `bridge_setup(action: "bind_owner")`. Verify `bound_private` via `bridge_status`. If privacy or owner binding cannot be confirmed, stop before requesting the secret or opening the Site.
 4. In one message, share the [BotFather](https://t.me/BotFather) link, the exact project name, and the link to [Sites](https://chatgpt.com/sites) → **Settings → Secrets**. Ask the owner to add the single secret `TELEGRAM_BOT_TOKEN`. Request explicit consent to make the Site public for Telegram webhooks and connect the bot. Explain that bridge status and messages remain restricted to the owner. A bare "done" does not grant new permissions.

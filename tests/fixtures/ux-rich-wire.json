@@ -7,7 +7,6 @@
     "classes": ["RichText", "RichTextBold", "RichTextItalic", "RichTextCode", "RichTextUrl", "InputRichBlockParagraph", "InputRichBlockSectionHeading", "InputRichBlockPreformatted", "InputRichBlockDivider", "InputRichBlockList", "InputRichBlockListItem", "InputRichBlockBlockQuotation", "InputRichBlockTable", "RichBlockTableCell", "InputRichBlockDetails", "RichMessage", "RichBlockListItem"],
     "serializer": "https://github.com/tdlib/telegram-bot-api/blob/master/telegram-bot-api/Client.cpp#L894-L1000",
     "list_defaults": "https://github.com/tdlib/td/blob/master/td/telegram/WebPageBlock.cpp#L1277-L1449",
-    "sdk": "tgcloud-cli 0.2.0 vendored tgcloud-sdk.md lines 298-315: transparent dynamic Proxy, unwrapped result; no rich normalization layer",
     "normalization": "RichText string/array segmentation is representational. Unordered labels are U+2022; ordered items explicitly use type 1 and one-based value. Closed details omit is_open; table cells use explicit left/top alignment and no spans. Unknown fields/marks or changed defaults fail closed."
   },
   "blocks": [

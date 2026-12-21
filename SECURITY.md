@@ -1,4 +1,4 @@
-# tg2dot v2 Security
+# Security
 
 This bridge is built for one ChatGPT owner and one private Telegram chat. The Worker code and D1 database live in the same Site. Anyone who can modify the Worker code or read D1 is inside the trust boundary.
 
