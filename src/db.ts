@@ -184,16 +184,21 @@ export function savePairingToken(db: D1Database, origin: string, activatedAt: nu
 export function consumePairingToken(db: D1Database, tokenHash: string, chatId: number, botId: number,
   updateId: number, nowMs: number) {
   return changed(db.prepare(`UPDATE installation SET owner_chat_id=?, bot_id=?, pairing_update_id=?, paired_at=?,
+    last_command_at=NULL, last_command_update_id=NULL,
     pairing_token_hash=NULL, pairing_expires_at=NULL, state='active', updated_at=?
     WHERE id=1 AND owner_chat_id IS NULL AND pairing_token_hash=? AND pairing_expires_at>?
     AND (bot_id IS NULL OR bot_id=?)`).bind(chatId, botId, updateId, nowMs, nowMs, tokenHash, nowMs, botId));
 }
 
-export async function recordCommandAttempt(db: D1Database, updateId: number, nowMs: number, cooldownMs = 10_000) {
+export async function recordCommandAttempt(db: D1Database, updateId: number, nowMs: number, cooldownMs = 10_000,
+  pairingBot?: number) {
+  // Fence both writes against concurrent pairing. Pairing clears this pre-owner cooldown.
+  const scope = pairingBot == null ? '' :
+    " AND state='awaiting_start' AND owner_chat_id IS NULL AND owner_user_id IS NOT NULL AND webhook_active=1 AND bot_id=?";
   // Advance the watermark even on a throttle, without extending the cooldown.
-  const fresh = `id=1 AND (last_command_update_id IS NULL OR last_command_update_id < ?
+  const fresh = `id=1${scope} AND (last_command_update_id IS NULL OR last_command_update_id < ?
     OR (last_command_update_id > ? AND COALESCE(last_command_at,0) <= ?))`;
-  const watermark = [updateId, updateId, nowMs - 600_000];
+  const watermark = [...(pairingBot == null ? [] : [pairingBot]), updateId, updateId, nowMs - 600_000];
   const [allowed] = await db.batch([
     db.prepare(`UPDATE installation SET last_command_at=?, last_command_update_id=?, updated_at=?
       WHERE ${fresh} AND (last_command_at IS NULL OR last_command_at<=?)`)

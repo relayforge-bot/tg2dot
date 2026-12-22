@@ -88,20 +88,25 @@ test('compiled worker binds, verifies subscription, pins bot, pairs once and rot
   const text = '/start ' + start;
   for (const patch of [{ forward_date: 1 }, { forward_origin: {} }, { quote: {} }, { reply_to_message: {} },
     { external_reply: {} }, { business_connection_id: 'b' }, { from: { id: 5, is_bot: false } },
-    { from: { id: 42, is_bot: true } }, { text: '/start ' + 'x'.repeat(40) }]) {
+    { from: { id: 42, is_bot: true } }]) {
     assert.equal((await b.webhook(message(4, { text, ...patch }))).status, 200);
     assert.equal((await row()).owner_chat_id, null);
   }
-  await b.run('UPDATE installation SET pairing_expires_at=1');
+  assert.equal(b.by('sendMessage').length, 0);
+  await b.webhook(message(4, { text: '/start ' + 'x'.repeat(40) }));
+  const hint = { chat_id: 42, text: 'Откройте свежую ссылку подключения из Dot' };
+  assert.deepEqual(b.by('sendMessage').map(c => c.body), [hint]);
+  await b.run('UPDATE installation SET pairing_expires_at=1, last_command_at=0');
   await b.webhook(message(5, { text }));
   assert.equal((await row()).owner_chat_id, null);
+  assert.deepEqual(b.by('sendMessage').map(c => c.body), [hint, hint]);
   await b.run('UPDATE installation SET pairing_expires_at=?', activate.expires_at);
   for (const id of [6, 6, 7]) assert.equal((await b.webhook(message(id, { text }))).status, 200);
   assert.equal((await row()).owner_chat_id, 42);
   assert.equal((await row()).pairing_token_hash, null);
   assert.equal((await row()).pairing_update_id, 6);
-  assert.equal(b.by('sendMessage').length, 1);
-  assert.match(b.by('sendMessage')[0].body.text, /^Connected!/);
+  assert.equal(b.by('sendMessage').length, 3);
+  assert.match(b.by('sendMessage')[2].body.text, /^Connected!/);
   assert.equal(b.by('event').length, 0);
   assert.equal((await configure('activate')).error, 'already_paired');
   assert.equal((await b.rpc('tools/call', setup('bind_owner'), 'other')).status, 403);
@@ -236,4 +241,47 @@ test('reinstall persists confirmation only after readback and preserves a known 
   assert.equal(row.bot_username, 'known_bot');
   assert.equal(row.webhook_active, 1);
   assert.ok(row.updated_at > 1);
+});
+
+test('private standalone /start hints only while awaiting pairing and never grants access', async t => {
+  const b = await bridge(t, { active: false });
+  await b.tool('bridge_setup', { action: 'bind_owner' });
+  await b.subscribe();
+  const start = (id, extra) => message(id, { text: '/start', ...extra });
+  await b.webhook(start(1));
+  const link = await b.tool('bridge_setup', { action: 'activate' });
+  const text = '/start ' + new URL(link.pairing_url).searchParams.get('start');
+  const stranger = { chat: { type: 'private', id: 73 }, from: { id: 73, is_bot: false } };
+  assert.equal((await b.webhook(start(2), 'wrong')).status, 403);
+  let id = 2;
+  for (const patch of [{ forward_origin: {} }, { forward_date: 1 }, { forward_sender_name: 'hidden' }, { quote: {} }, { reply_to_message: {} },
+    { entities: [{ type: 'blockquote', offset: 0, length: 6 }] }, { external_reply: {} }, { edit_date: 1 },
+    { chat: { type: 'group', id: 42 } }, { from: stranger.from }, { from: { id: 42, is_bot: true } },
+    { text: '/starter' }, { text: 'try /start' }, { text: '/help' }, { text: 'hello' }]) {
+    await b.webhook(start(++id, patch));
+  }
+  assert.equal(b.by('sendMessage').length, 0);
+  const plain = start(++id, { message_thread_id: 8 });
+  assert.equal((await b.webhook(plain)).status, 200);
+  const hint = 'Откройте свежую ссылку подключения из Dot';
+  const replies = () => b.by('sendMessage').map(c => c.body);
+  assert.deepEqual(replies(), [{ chat_id: 42, message_thread_id: 8, text: hint }]);
+  await b.webhook(plain);
+  await b.webhook(start(++id, stranger));
+  assert.equal(replies().length, 1);
+  await b.run('UPDATE installation SET last_command_at=0');
+  await b.webhook(start(++id, { text: '/start bad' }));
+  assert.deepEqual(replies()[1], { chat_id: 42, text: hint });
+  assert.equal((await b.first('SELECT owner_chat_id FROM installation')).owner_chat_id, null);
+  await b.webhook(start(++id, { text }));
+  assert.match(replies()[2].text, /^Connected!/);
+  await b.webhook(start(++id, stranger));
+  await b.webhook(start(++id, { ...stranger, text }));
+  await b.webhook(message(++id, stranger));
+  assert.equal(replies().length, 3);
+  assert.equal((await b.first('SELECT owner_chat_id FROM installation')).owner_chat_id, 42);
+  assert.equal((await b.first('SELECT COUNT(*) AS n FROM messages')).n, 0);
+  assert.equal(b.by('event').length, 0);
+  await b.webhook(start(++id));
+  assert.ok(replies()[3].reply_markup);
 });

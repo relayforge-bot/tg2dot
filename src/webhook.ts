@@ -288,15 +288,28 @@ export async function handleTelegramWebhook(request: Request, env: Env, ctx: Exe
     !Number.isSafeInteger(m.chat.id) || m.chat.id <= 0 ||
     m.from?.id !== m.chat.id || m.from.is_bot !== false || !Number.isSafeInteger(m.message_id) || m.message_id <= 0 ||
     (m.message_thread_id != null && (!Number.isSafeInteger(m.message_thread_id) || m.message_thread_id <= 0)))) return ack();
-  const start = m?.text?.match(/^\/start\s+([A-Za-z0-9_-]{32,128})$/);
+  const cmd = m?.text?.match(/^\/(start|help|brief|status|drain)(?:\s+([\s\S]*))?$/);
+  const start = cmd?.[1] === 'start';
   if (m && start) {
-    if (original(m) && await consumePairingToken(db, await sha256Hex(start[1]!), m.chat.id, bot, id, nowMs)) {
+    if (!original(m) || 'forward_sender_name' in m || 'forward_from_chat' in m || 'is_automatic_forward' in m ||
+      (m.entities != null && (!Array.isArray(m.entities) ||
+      m.entities.some(e => e?.type === 'blockquote' || e?.type === 'expandable_blockquote')))) return ack();
+    const payload = cmd[2];
+    if (payload && /^[A-Za-z0-9_-]{32,128}$/.test(payload) &&
+      await consumePairingToken(db, await sha256Hex(payload), m.chat.id, bot, id, nowMs)) {
       await bestEffort({ ...opts, token }, 'sendMessage', { ...destination(m.chat.id, m.message_thread_id ?? null),
         text: 'Connected! You can write here — messages will go straight to dot.' });
+      return ack();
     }
-    return ack();
   }
   const inst = await getInstallation(db);
+  if (m && start && inst?.state === 'awaiting_start' && inst.owner_user_id && inst.bot_id === bot &&
+    inst.owner_chat_id === null && inst.webhook_active && Number.isSafeInteger(m.date) && m.date > 0 &&
+    m.date <= 8640000000000 && await recordCommandAttempt(db, id, nowMs, 10_000, bot)) {
+    await bestEffort({ ...opts, token }, 'sendMessage', { ...destination(m.chat.id, m.message_thread_id ?? null),
+      text: 'Откройте свежую ссылку подключения из Dot' });
+    return ack();
+  }
   if (!inst?.owner_user_id || !inst.owner_chat_id || inst.bot_id !== bot || id === inst.pairing_update_id) return ack();
   const c = { ...opts, db, token, nowMs, owner: inst.owner_user_id };
   if (m && (m.chat.id !== inst.owner_chat_id || !Number.isSafeInteger(m.date) || m.date <= 0 ||
@@ -307,7 +320,6 @@ export async function handleTelegramWebhook(request: Request, env: Env, ctx: Exe
     return ack();
   }
   if (!m || 'edit_date' in m || 'business_connection_id' in m) return ack();
-  const cmd = m.text?.match(/^\/(start|help|brief|status|drain)(?:\s+([\s\S]*))?$/);
   if (cmd) {
     if (!cmd[2] || cmd[1] === 'brief') await command(c, m, id, cmd[1]!, cmd[2]?.trim() ?? '');
     return ack();

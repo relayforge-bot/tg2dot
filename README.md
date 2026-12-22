@@ -26,7 +26,7 @@ Only ask me for the secret in Sites Settings, approvals, or a blocker.
 ```
 
 1. **Bot token.** Your dot deploys a private Site with D1 and shares its project name and links to [BotFather](https://t.me/BotFather) and [Sites](https://chatgpt.com/sites). Add `TELEGRAM_BOT_TOKEN` under **Settings → Secrets**, and confirm that the Site may accept Telegram webhooks. Do not paste the token in chat.
-2. **Start link.** Once the Site is public and the `telegram.message` subscription is active, dot sends you a private one-time link. Tap **Start** in Telegram within 15 minutes to pair your chat.
+2. **Start link.** Once the Site is public and the `telegram.message` subscription is active, dot sends you a private one-time link. The link is valid for 15 minutes. Tap **Start** in Telegram to pair your chat. Typing `/start` alone cannot pair your account. If the link expires or you lose it, ask Dot for a fresh link in the same conversation.
 3. **First message.** Send anything to your bot whenever you are ready. Replies arrive in the same topic.
 
 Requires Sites with D1 and Secrets, MCP Events in the target dot conversation, and an unused Telegram bot.
