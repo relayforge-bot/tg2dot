@@ -1,7 +1,7 @@
 import { claimNextForTopic, getInstallation, getMessageByEventId, getSubscription, markMessageRead, sha256Hex, type Env } from './db.ts';
 import { allowed, authorizedGroupRoute, changeGroupPolicy, getGroupPolicy, groupModes, type GroupMode } from './group-policy.ts';
 import { deliverMessageEvent } from './events.ts';
-import { destination, requireValid, sendOnce, updateResponseStatusForRoute, validText, type Options } from './outbound.ts';
+import { destination, pulseTyping, requireValid, sendOnce, updateResponseStatusForRoute, validText, type Options } from './outbound.ts';
 import { botIdFromToken, callTelegramApi } from './telegram.ts';
 
 type Actor={id:number;is_bot:boolean};
@@ -53,12 +53,13 @@ export async function handleGroupUpdate(env:Env,ctx:ExecutionContext,m:GroupMess
   const thread=m.message_thread_id??null, topic=`group:${chat}:${thread??0}`;
   const event= 'evt_tg_'+await sha256Hex([inst.bot_id,chat,updateId,m.message_id].join(':'));
   // Atomically bind the question to its route and current policy generation. No private fields or group history copied.
-  await db.batch([
+  const admission=await db.batch([
     db.prepare(`INSERT INTO messages(event_id,update_id,message_id,topic_key,thread_id,message_type,message_date,received_at,text) SELECT ?,?,?,?,?, 'group_text',?,?,? WHERE EXISTS(SELECT 1 FROM group_policies WHERE chat_id=? AND revision=? AND mode!='off') ON CONFLICT(update_id) DO NOTHING`).bind(event,updateId,m.message_id,topic,thread,m.date,now,q,chat,policy.revision),
     db.prepare(`INSERT OR IGNORE INTO group_questions(event_id,chat_id,sender_id,policy_revision) SELECT event_id,?,?,? FROM messages WHERE event_id=? AND message_type='group_text' AND topic_key=?`).bind(chat,sender,policy.revision,event,topic),
   ]);
   const sub=await getSubscription(db);
   if(sub?.state!=='active'||sub.expires_at<=now||sub.user_id!==inst.owner_user_id) return ack();
+  if(admission[0]?.meta.changes===1) ctx.waitUntil(pulseTyping(()=>groupResponseStatus(env,event,'keep',opts)));
   // Reuse the same signed callback and durable per-topic delivery lease as private messages.
   for(let i=0;i<4;i++) {
     const head=await claimNextForTopic(db,topic,crypto.randomUUID(),(opts.now??Date.now)(),30000);
@@ -75,9 +76,12 @@ async function getQuestion(env:Env,id:string) {
   const inst=await getInstallation(env.DB); requireValid(inst?.bot_id===botIdFromToken(env.TELEGRAM_BOT_TOKEN),'bot_identity_changed');
   return {msg,route};
 }
-export async function readGroupQuestion(env:Env,id:string) {
+export async function readGroupQuestion(env:Env,ctx:ExecutionContext,id:string) {
   const {msg}=await getQuestion(env,id);
-  if(await markMessageRead(env.DB,id,Date.now())) await groupResponseStatus(env,id,'begin').catch(()=>{});
+  if(await markMessageRead(env.DB,id,Date.now())) {
+    await groupResponseStatus(env,id,'begin').catch(()=>{});
+    ctx.waitUntil(pulseTyping(()=>groupResponseStatus(env,id,'keep'),true));
+  }
   return {ok:true,scope:'group_public',event_id:id,text:msg.text};
 }
 export async function replyGroupQuestion(env:Env,id:string,text:string,opts:Options={}) {
@@ -90,7 +94,7 @@ export async function replyGroupQuestion(env:Env,id:string,text:string,opts:Opti
   },opts);
 }
 
-export async function groupResponseStatus(env:Env,id:string,action:'begin'|'keep'|'end') {
+export async function groupResponseStatus(env:Env,id:string,action:'begin'|'keep'|'end',opts:Options={}) {
   const {msg,route}=await getQuestion(env,id);
-  return updateResponseStatusForRoute(env.DB,env.TELEGRAM_BOT_TOKEN,route.chat_id,msg,action,{kind:'typing',timeoutMs:2000});
+  return updateResponseStatusForRoute(env.DB,env.TELEGRAM_BOT_TOKEN,route.chat_id,msg,action,{...opts,kind:'typing',timeoutMs:5000});
 }

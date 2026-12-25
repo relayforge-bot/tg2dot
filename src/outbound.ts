@@ -229,6 +229,32 @@ export async function updateResponseStatusForRoute(db: D1Database, token: string
   return { ok: true, kind, expires_at };
 }
 
+// A Worker can keep background work alive briefly after its response, not forever.
+ // No model calls and no new messages: only temporary Telegram chat actions.
+export async function pulseTyping(send: () => Promise<unknown>, delayFirst = false) {
+  const deadline = Date.now() + 24000;
+  if (delayFirst) await new Promise(resolve => setTimeout(resolve, 4000));
+  while (Date.now() < deadline) {
+    const started = Date.now();
+    try {
+      await send();
+    } catch (err) {
+      if (err instanceof BridgeError && err.message !== 'progress_changed') return;
+      if (err instanceof TelegramApiError) {
+        // Avoid logging URLs, credentials, chat IDs, or question content.
+        console.warn('typing signal failed', err.kind, err.httpStatus ?? '');
+        if (err.kind !== 'network_uncertain') return;
+      } else if (!(err instanceof BridgeError)) {
+        console.warn('typing signal failed', 'internal');
+        return;
+      }
+    }
+    const delay = Math.max(0, 4000 - (Date.now() - started));
+    if (Date.now() + delay >= deadline) return;
+    await new Promise(resolve => setTimeout(resolve, delay));
+  }
+}
+
 interface ApprovalInput {
   description?: string;
   ttl_seconds?: number;

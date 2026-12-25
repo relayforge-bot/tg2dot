@@ -8,7 +8,7 @@ import { drainPending, subscribeEvent, TELEGRAM_MESSAGE_EVENT, unsubscribeEvent 
 import { artifactTypes, readAttachment, sendArtifact } from './media.ts';
 import {
   BridgeError, ownerMessage, requestOrConsumeApproval, requireValid, sendOrCompleteReply, sendOwnerMessage,
-  updateResponseStatus,
+  updateResponseStatus, pulseTyping,
 } from './outbound.ts';
 import { botIdFromToken, callTelegramApi, deriveWebhookSecret, redactToken, TelegramApiError } from './telegram.ts';
 import { queueSummary, react } from './webhook.ts';
@@ -243,7 +243,10 @@ async function readMessage(env: Env, ctx: ExecutionContext, id: string, includeA
       if (m.event_id === id) firstRead = true;
     }
   }
-  if (firstRead) await updateResponseStatus(db, token, id, 'begin', {kind:'typing',timeoutMs:2000}).catch(() => {});
+  if (firstRead) {
+    await updateResponseStatus(db, token, id, 'begin', {kind:'typing',timeoutMs:5000}).catch(() => {});
+    ctx.waitUntil(pulseTyping(()=>updateResponseStatus(db,token,id,'keep',{kind:'typing',timeoutMs:5000}),true));
+  }
   return { ok: true, ...messageContext(msg), album: album?.map(messageContext) };
 }
 
@@ -263,7 +266,7 @@ async function callTool(request: Request, env: Env, ctx: ExecutionContext, userI
   if (name === 'bridge_status') return toolResult(await bridgeStatus(env, inst!, args));
   const token = env.TELEGRAM_BOT_TOKEN, id = args.event_id as string;
   switch (name) {
-    case 'telegram_read_group_question': return toolResult(await readGroupQuestion(env,id));
+    case 'telegram_read_group_question': return toolResult(await readGroupQuestion(env,ctx,id));
     case 'telegram_group_response_status': return toolResult(await groupResponseStatus(env,id,args.action as 'begin'|'keep'|'end'));
     case 'telegram_reply_group_question': return toolResult(await replyGroupQuestion(env,id,args.text as string));
     case 'telegram_read_message': return toolResult(await readMessage(env, ctx, id, !!args.include_album));

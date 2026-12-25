@@ -66,3 +66,19 @@ test('reading a group question emits typing only in its original group and threa
   assert.deepEqual(calls[0].body,{chat_id:-1001,message_thread_id:9,action:'typing'});
   await b.tool('telegram_read_group_question',{event_id:id}); assert.equal(b.by('sendChatAction').length,1);
 });
+
+test('authorized group webhook starts typing before Dot reads and refreshes while waiting', async t => {
+  const b=await setup(t); await mode(b,70,-1001,'owner');
+  await ask(b,71,-1001,77);
+  assert.equal(b.by('sendChatAction').length,0);
+  await ask(b,72,-1001,42,{message_thread_id:9});
+  const wait=async predicate=>{const end=Date.now()+6500;while(!predicate()&&Date.now()<end) await new Promise(r=>setTimeout(r,50));assert.ok(predicate());};
+  await wait(()=>b.by('sendChatAction').length>=1);
+  assert.deepEqual(b.by('sendChatAction')[0].body,{chat_id:-1001,message_thread_id:9,action:'typing'});
+  await wait(()=>b.by('sendChatAction').length>=2);
+  const id=events(b)[0].eventId;
+  await b.tool('telegram_reply_group_question',{event_id:id,text:'hello'});
+  const count=b.by('sendChatAction').length;
+  await new Promise(r=>setTimeout(r,4500));
+  assert.equal(b.by('sendChatAction').length,count);
+});
