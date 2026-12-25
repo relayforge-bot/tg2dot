@@ -106,3 +106,12 @@ test('on is the simple internal testing command with Perplexity fallback and off
  await send(b,123,-110,42,'/dotstatus');await wait(()=>b.by('sendMessage').some(x=>x.body.text.includes('自动判断：on')));
  await send(b,124,-110,42,'/dotintent off');await send(b,125,-110,77,'dot 再查一个');assert.equal(b.by('decision').length,2);
 });
+test('intent enable status and help are concise, no parenthetical explanations',async t=>{
+ const b=await setup(t);await send(b,130,-111,42,'/dotmode public');await send(b,131,-111,42,'/dotintent on');
+ const notice=b.by('sendMessage').find(x=>x.body.reply_parameters?.message_id===131).body.text;
+ assert.equal(notice,'自动回复：已开启');
+ await send(b,132,-111,42,'/dotintent on');await wait(()=>b.by('sendMessage').some(x=>x.body.reply_parameters?.message_id===132));
+ assert.equal(b.by('sendMessage').find(x=>x.body.reply_parameters?.message_id===132).body.text,'自动回复：已开启');
+ await send(b,133,-111,42,'/help');await wait(()=>b.by('sendMessage').some(x=>x.body.reply_parameters?.message_id===133));
+ assert.doesNotMatch(b.by('sendMessage').find(x=>x.body.reply_parameters?.message_id===133).body.text,/[()（）]/);
+});

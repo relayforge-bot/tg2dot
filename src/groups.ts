@@ -45,30 +45,31 @@ export async function handleGroupUpdate(env:Env,ctx:ExecutionContext,m:GroupMess
     if(name==='help') {
       ctx.waitUntil(commandReply(env,m,[
         '/dotmode off|owner|allowlist|public — 群权限',
-        '/dotallow [ID] — 添加白名单（可回复消息）',
-        '/dotdeny [ID] — 移除白名单（可回复消息）',
+        '/dotallow [ID] — 添加白名单',
+        '/dotdeny [ID] — 移除白名单',
         '/dotstatus — 当前群设置',
         '/dotcontext N — 最近 0～999 条；0 关闭',
-        '/dotintent on|off — 自动判断（内部测试）',
+        '/dotintent on|off — 自动回复',
         '/help — 命令说明',
+        '仅经群员同意启用自动回复。授权消息及历史交 Jev/NIM；NIM 仅测试，可能留存。',
       ].join('\n'),opts));return ack();
     }
     if(name==='dotstatus') { const p=await getGroupPolicy(db,chat);ctx.waitUntil(commandReply(env,m,`群聊模式：${p?.mode??'off'}；历史上下文：${p?.context_n??0} 条；自动判断：${intentLabel(p?.intent_mode)}。`,opts));return ack(); }
     if(name==='dotintent') {
       const p=await getGroupPolicy(db,chat);
       const say=(v:string)=>ctx.waitUntil(commandReply(env,m,v,opts));
-      if(!arg){say('自动判断：'+intentLabel(p?.intent_mode)+'。用法：/dotintent on|off（内部研究测试）。');return ack();}
+      if(!arg){say('自动判断：'+intentLabel(p?.intent_mode)+'。用法：/dotintent on|off。');return ack();}
       if(!['off','on','test','production'].includes(arg)){say('用法：/dotintent on|off');return ack();}
       const next:IntentMode=arg==='off'?'off':arg==='production'?'on':'test';
       if(!p||p.mode==='off'){say('请先启用群聊模式。');return ack();}
       if(p.last_command_message_id>=m.message_id)return ack();
       if(next!=='off'&&p.intent_mode!==next){
-        const notice=next==='test'?'自动判断：on（内部测试，Jev → NIM Perplexity）。仅经同意的测试群；当前消息及允许的历史会发送至模型，NIM 可能记录输入输出。':'自动判断：Jev；仅发送当前消息及允许的历史，启用表示已告知并取得成员同意。';
+        const notice='自动回复：已开启';
         try{await callTelegramApi(env.TELEGRAM_BOT_TOKEN,'sendMessage',{...destination(chat,m.message_thread_id??null),text:notice,reply_parameters:{message_id:m.message_id,allow_sending_without_reply:false}},opts);}catch{return ack();}
         if(!await configureIntent(env,chat,sender,m.message_id,next))say('设置未生效，群配置已变化。');
         return ack();
       }
-      if(await configureIntent(env,chat,sender,m.message_id,next))say('自动判断：'+intentLabel(next)+'。');
+      if(await configureIntent(env,chat,sender,m.message_id,next))say(next==='off'?'自动回复：已关闭':'自动回复：已开启');
       return ack();
     }
     if(name==='dotcontext') {
@@ -82,7 +83,7 @@ export async function handleGroupUpdate(env:Env,ctx:ExecutionContext,m:GroupMess
         if(p.last_command_message_id>=m.message_id)return ack();
         // A single concise status is also the visible data-processing notice.
         // Do not begin recording if delivery fails.
-        const status='历史上下文：最多 '+n+' 条、10000 字符。文字缓存；长消息可能交 NVIDIA 试用摘要（可能记录输入输出）。';
+        const status='历史上下文：最多 '+n+' 条、10000 字符。长消息可能交 NVIDIA 试用摘要，内容可能留存。';
         try{await callTelegramApi(env.TELEGRAM_BOT_TOKEN,'sendMessage',{...destination(chat,m.message_thread_id??null),text:status,reply_parameters:{message_id:m.message_id,allow_sending_without_reply:false}},opts);}catch{return ack();}
         if(!await configureContext(env,chat,sender,m.message_id,n))say('设置未生效，群配置已变化。');
         return ack();
@@ -92,8 +93,9 @@ export async function handleGroupUpdate(env:Env,ctx:ExecutionContext,m:GroupMess
     }
     if(name==='dotmode') {
       if(!groupModes.includes(arg as GroupMode)) {ctx.waitUntil(commandReply(env,m,'用法：/dotmode@'+username+' off|owner|allowlist|public',opts));return ack();}
+      const prior=await getGroupPolicy(db,chat);
       const p=await changeGroupPolicy(db,chat,sender,m.message_id,now,arg as GroupMode);
-      if(p) {ctx.waitUntil(commandReply(env,m,`群聊模式：${p.mode}。仅回答公开问题及生成新图片；不读取私人数据。`,opts));ctx.waitUntil(registerOwnerGroupMenu(env,chat,opts).catch(()=>{}));}
+      if(p) {ctx.waitUntil(commandReply(env,m,`群聊模式：${p.mode}。${(!prior||prior.mode==='off')&&p.mode!=='off'?'自动回复须经群员同意；授权消息及历史交 Jev/NIM，NIM 仅测试且可能留存。':''}`,opts));ctx.waitUntil(registerOwnerGroupMenu(env,chat,opts).catch(()=>{}));}
       return ack();
     }
     const target=arg&&/^\d+$/.test(arg)?Number(arg):(!arg&&m.reply_to_message?.chat?.id===chat&&human(m.reply_to_message.from)?m.reply_to_message.from.id:null);
@@ -212,11 +214,11 @@ export async function sendGroupImage(env:Env,id:string,mime:unknown,data:string,
 
 const managementCommands=[
   {command:'dotmode',description:'群模式：off / owner / allowlist / public'},
-  {command:'dotallow',description:'添加白名单成员（回复其消息或输入 ID）'},
-  {command:'dotdeny',description:'移除白名单成员（回复其消息或输入 ID）'},
+  {command:'dotallow',description:'添加白名单成员'},
+  {command:'dotdeny',description:'移除白名单成员'},
   {command:'dotstatus',description:'查看当前群模式'},
-  {command:'dotcontext',description:'查看或设置历史消息条数（0～999）'},
-  {command:'dotintent',description:'自动判断：on / off（内部测试）'},
+  {command:'dotcontext',description:'历史消息条数：0～999'},
+  {command:'dotintent',description:'自动回复：on / off'},
   {command:'help',description:'查看快捷指令说明'},
 ];
 async function registerOwnerGroupMenu(env:Env,chat:number,opts:Options={}) {
