@@ -18,17 +18,21 @@ export interface GroupMembership {
 const dataNotice='启用上下文或自动回复前，请征得群员同意。Jev/NIM 处理授权消息及历史；NIM 仅测试，可能留存。';
 const noticeSent=async(env:Env,chat:number)=>!!(await env.DB.prepare('SELECT notice_sent FROM group_onboarding WHERE chat_id=?').bind(chat).first<{notice_sent:number}>())?.notice_sent;
 const markNotice=async(env:Env,chat:number)=>env.DB.prepare('INSERT INTO group_onboarding(chat_id,notice_sent) VALUES(?,1) ON CONFLICT(chat_id) DO UPDATE SET notice_sent=1').bind(chat).run();
-async function activateJoinedGroup(env:Env,chat:number,joinedAt:number,opts:Options) {
- // Only newly added groups receive defaults. Existing explicit owner settings remain intact.
- const change=await env.DB.prepare("INSERT OR IGNORE INTO group_policies(chat_id,mode,last_command_message_id,updated_at) VALUES(?,'public',0,?)").bind(chat,joinedAt).run();
- if(change.meta.changes===1){
+async function activateJoinedGroup(env:Env,chat:number,joinedAt:number,updateId:number,opts:Options) {
+ const change=await env.DB.prepare(`INSERT INTO group_policies(chat_id,mode,last_command_message_id,updated_at)
+ SELECT ?,'public',0,? WHERE EXISTS(SELECT 1 FROM group_onboarding WHERE chat_id=? AND join_update_id=?)
+ ON CONFLICT(chat_id) DO UPDATE SET mode='public',context_n=0,context_since=0,intent_mode='off',intent_since=0,
+ revision=group_policies.revision+1,updated_at=excluded.updated_at
+ RETURNING revision,last_command_message_id`).bind(chat,joinedAt,chat,updateId).first<{revision:number;last_command_message_id:number}>();
+ if(change){
   const text='群聊模式：public\n历史上下文：20 条\n自动回复：已开启\n'+dataNotice;
   try{
    await callTelegramApi(env.TELEGRAM_BOT_TOKEN,'sendMessage',{chat_id:chat,text},opts);
-   await markNotice(env,chat);
-   // Positive watermarks distinguish an automatically accepted question from an explicit @.
-   // The join date prevents recording delayed pre-join messages; the owner may override defaults immediately.
-   const r=await env.DB.prepare("UPDATE group_policies SET context_n=20,context_since=1,intent_mode='test',intent_since=1 WHERE chat_id=? AND mode='public' AND revision=1 AND last_command_message_id=0 AND updated_at=?").bind(chat,joinedAt).run();
+   await env.DB.prepare('UPDATE group_onboarding SET notice_sent=1 WHERE chat_id=? AND join_update_id=?').bind(chat,updateId).run();
+   const r=await env.DB.prepare(`UPDATE group_policies SET context_n=20,context_since=1,intent_mode='test',intent_since=1
+    WHERE chat_id=? AND mode='public' AND revision=? AND last_command_message_id=? AND updated_at=?
+    AND EXISTS(SELECT 1 FROM group_onboarding WHERE chat_id=? AND join_update_id=? AND notice_sent=1)`)
+    .bind(chat,change.revision,change.last_command_message_id,joinedAt,chat,updateId).run();
    if(r.meta.changes!==1)await callTelegramApi(env.TELEGRAM_BOT_TOKEN,'sendMessage',{chat_id:chat,text:'默认上下文和自动回复未生效'},opts).catch(()=>{});
   }catch{}
  }
@@ -46,9 +50,9 @@ export async function handleGroupJoin(env:Env,ctx:ExecutionContext,u:GroupMember
  const joined=next.status==='member'||next.status==='administrator'||(next.status==='restricted'&&next.is_member===true);
  if(!absent||!joined)return ack();
  const r=await env.DB.prepare(`INSERT INTO group_onboarding(chat_id,join_date,join_update_id,notice_sent) VALUES(?,?,?,0)
- ON CONFLICT(chat_id) DO UPDATE SET join_date=excluded.join_date,join_update_id=excluded.join_update_id
+ ON CONFLICT(chat_id) DO UPDATE SET join_date=excluded.join_date,join_update_id=excluded.join_update_id,notice_sent=0
  WHERE excluded.join_date>join_date OR (excluded.join_date=join_date AND excluded.join_update_id>join_update_id)`).bind(chat,u.date,updateId).run();
- if(r.meta.changes===1)ctx.waitUntil(activateJoinedGroup(env,chat,u.date*1000,opts).catch(()=>{}));
+ if(r.meta.changes===1)ctx.waitUntil(activateJoinedGroup(env,chat,u.date*1000,updateId,opts).catch(()=>{}));
  return ack();
 }
 

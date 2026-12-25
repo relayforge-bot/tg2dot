@@ -18,8 +18,8 @@ type Row={message_id:number;sender_id:number;is_bot:number;text:string;summary:s
 const clip=(s:string,n:number)=>s.slice(0,n).replace(/[\uD800-\uDBFF]$/,'');
 async function decisionState(env:Env,p:Policy,c:Candidate){
  const members=new Map<number,number>([[c.sender,1]]);
- const rows=p.context_n>0&&p.context_since<c.id?(await env.DB.prepare('SELECT message_id,sender_id,is_bot,text,summary FROM group_history WHERE chat_id=? AND thread_id=? AND message_id>? AND message_id<? ORDER BY message_id DESC LIMIT ?')
- .bind(c.chat,c.thread,p.context_since,c.id,p.context_n).all<Row>()).results:[];
+ const rows=p.context_n>0&&p.context_since<c.id?(await env.DB.prepare('SELECT message_id,sender_id,is_bot,text,summary FROM group_history WHERE chat_id=? AND thread_id=? AND message_id>? AND message_id<? AND message_date>=COALESCE((SELECT join_date FROM group_onboarding WHERE chat_id=?),0) ORDER BY message_id DESC LIMIT ?')
+ .bind(c.chat,c.thread,p.context_since,c.id,c.chat,p.context_n).all<Row>()).results:[];
  let size=0;const lines:string[]=[];
  for(const row of rows){
   if(!members.has(row.sender_id))members.set(row.sender_id,members.size+1);

@@ -43,12 +43,39 @@ test('removed init is ignored and old shortcut removed; manual settings remain a
  assert.ok(!current.some(x=>x.command==='init'));assert.ok(current.some(x=>x.command==='custom'));
 });
 
-test('new group defaults require successful notice delivery and rejoining preserves chosen settings',async t=>{
+test('new group defaults require successful notice delivery and rejoining restores defaults',async t=>{
  const b=await setup(t);b.handlers.sendMessage=()=>Response.json({ok:false,error_code:403},{status:403});
  await b.webhook(join(540,-340));await wait(()=>b.by('setMyCommands').length===1);
  const p=await b.first('SELECT * FROM group_policies WHERE chat_id=-340');assert.equal(p.mode,'public');assert.equal(p.context_n,0);assert.equal(p.intent_mode,'off');
  b.handlers.sendMessage=({body})=>ok(sent({chat:{id:body.chat_id},message_thread_id:body.message_thread_id}));
  await b.webhook(msg(541,-341,42,'/dotmode owner'));await b.webhook(msg(542,-341,42,'/dotcontext 5'));
- await b.webhook(join(543,-341));await wait(()=>b.by('setMyCommands').some(x=>x.body.scope.chat_id===-341));
- const chosen=await b.first('SELECT * FROM group_policies WHERE chat_id=-341');assert.equal(chosen.mode,'owner');assert.equal(chosen.context_n,5);assert.equal(chosen.intent_mode,'off');
+ const old=await b.first('SELECT * FROM group_policies WHERE chat_id=-341');
+ const rejoin=join(543,-341);
+ await b.webhook(rejoin);await wait(()=>b.by('sendMessage').some(x=>x.body.chat_id===-341&&x.body.text.includes('20 条')));
+ const chosen=await b.first('SELECT * FROM group_policies WHERE chat_id=-341');assert.equal(chosen.mode,'public');assert.equal(chosen.context_n,20);assert.equal(chosen.intent_mode,'test');assert.ok(chosen.revision>old.revision);
+ await b.webhook(msg(544,-341,42,'/dotstatus'));await wait(()=>b.by('sendMessage').some(x=>x.body.reply_parameters?.message_id===544&&/public.*20 条.*on/.test(x.body.text)));
+ await b.webhook(msg(545,-341,42,'/dotcontext 7'));await b.webhook(rejoin);
+ assert.equal((await b.first('SELECT * FROM group_policies WHERE chat_id=-341')).context_n,7);
+ assert.equal(b.by('sendMessage').filter(x=>x.body.chat_id===-341&&!x.body.reply_parameters&&x.body.text.includes('20 条')).length,1);
+
+});
+test('rejoin invalidates prior group routes and excludes old history without deleting it',async t=>{
+ const b=await setup(t);
+ await b.webhook(msg(550,-350,42,'/dotmode public'));await b.webhook(msg(551,-350,42,'/dotcontext 5'));
+ const prior=Math.floor(Date.now()/1000)-60;
+ await b.run("INSERT INTO group_history(chat_id,thread_id,message_id,sender_id,message_date,text,is_bot) VALUES(-350,0,552,77,?,'old-history-marker',0)",prior);
+ await b.webhook(message(553,{chat:{id:-350,type:'supergroup'},from:{id:77,is_bot:false},text:'@bridge_bot hello',entities:[{type:'mention',offset:0,length:11}]}));
+ const oldEvent=b.by('event').at(-1).body.eventId;
+ await b.webhook(join(554,-350));await wait(()=>b.by('sendMessage').some(x=>x.body.chat_id===-350&&x.body.text.includes('20 条')));
+ b.handlers.decision=()=>Response.json({answers:{reply:{type:'noul',noul:.01}}});
+ assert.equal((await b.tool('telegram_read_group_question',{event_id:oldEvent})).ok,false);
+ await b.webhook(msg(555,-350,77,'new-history-marker'));
+ await b.webhook(msg(556,-350,77,'another message'));
+ assert.equal(b.by('decision').length,2);
+ assert.doesNotMatch(JSON.stringify(b.by('decision').at(-1).body),/old-history-marker/);
+ assert.match(JSON.stringify(b.by('decision').at(-1).body),/new-history-marker/);
+ assert.equal((await b.first("SELECT count(*) c FROM group_history WHERE chat_id=-350 AND text='old-history-marker'")).c,1);
+ b.handlers.sendMessage=()=>Response.json({ok:false,error_code:403},{status:403});
+ await b.webhook(join(557,-350));await wait(()=>b.by('sendMessage').filter(x=>x.body.chat_id===-350&&x.body.text.includes('20 条')).length===2);
+ const p=await b.first('SELECT * FROM group_policies WHERE chat_id=-350');assert.equal(p.mode,'public');assert.equal(p.context_n,0);assert.equal(p.intent_mode,'off');
 });

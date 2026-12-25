@@ -69,8 +69,8 @@ export async function recordGroupHistory(env:Env,chat:number,thread:number,id:nu
  // Telegram message limit is 4096 characters, allowing up to 8192 UTF-16 code units.
  if(!text.trim()||text.length>8192||text.startsWith('/'))return;
  await env.DB.prepare(`INSERT OR IGNORE INTO group_history(chat_id,thread_id,message_id,sender_id,message_date,text,is_bot)
- SELECT ?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM group_policies WHERE chat_id=? AND mode!='off' AND context_n>0 AND context_since<?)`)
- .bind(chat,thread,id,sender,date,text,isBot?1:0,chat,id).run();
+ SELECT ?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM group_policies WHERE chat_id=? AND mode!='off' AND context_n>0 AND context_since<? AND ?>=COALESCE((SELECT join_date FROM group_onboarding WHERE chat_id=?),0))`)
+ .bind(chat,thread,id,sender,date,text,isBot?1:0,chat,id,date,chat).run();
 }
 type HistoryRow={is_bot:number;message_id:number;sender_id:number;message_date:number;text:string;summary:string|null;summary_claimed_at:number|null};
 async function trackNim(env:Env,ctx:ExecutionContext,result:NimResult){
@@ -96,8 +96,8 @@ export async function readGroupHistory(env:Env,ctx:ExecutionContext,msg:MessageR
  };
  const thread=msg.thread_id??0;
  const rows=(await env.DB.prepare(`SELECT message_id,sender_id,message_date,text,summary,summary_claimed_at,is_bot FROM group_history
- WHERE chat_id=? AND thread_id=? AND message_id>? AND message_id<? ORDER BY message_id DESC LIMIT ?`)
- .bind(route.chat_id,thread,p.context_since,msg.message_id,p.context_n).all<HistoryRow>()).results;
+ WHERE chat_id=? AND thread_id=? AND message_id>? AND message_id<? AND message_date>=COALESCE((SELECT join_date FROM group_onboarding WHERE chat_id=?),0) ORDER BY message_id DESC LIMIT ?`)
+ .bind(route.chat_id,thread,p.context_since,msg.message_id,route.chat_id,p.context_n).all<HistoryRow>()).results;
  const lines:string[]=[];const members=new Map<number,number>();
  const deadline=Date.now()+TOTAL_BUDGET;let size=0,previous='',jobs=0;
  for(const row of rows){
