@@ -16,16 +16,22 @@ export interface GroupMembership {
  new_chat_member?:{status:string;user?:Actor;is_member?:boolean};
 }
 const dataNotice='启用上下文或自动回复前，请征得群员同意。Jev/NIM 处理授权消息及历史；NIM 仅测试，可能留存。';
-const groupInitGuide='/dotmode owner|allowlist|public — 群权限\n/dotcontext N — 历史条数\n/dotintent on — 自动回复';
 const noticeSent=async(env:Env,chat:number)=>!!(await env.DB.prepare('SELECT notice_sent FROM group_onboarding WHERE chat_id=?').bind(chat).first<{notice_sent:number}>())?.notice_sent;
 const markNotice=async(env:Env,chat:number)=>env.DB.prepare('INSERT INTO group_onboarding(chat_id,notice_sent) VALUES(?,1) ON CONFLICT(chat_id) DO UPDATE SET notice_sent=1').bind(chat).run();
-async function initializeGroup(env:Env,chat:number,opts:Options,m?:GroupMessage) {
- await env.DB.prepare("INSERT OR IGNORE INTO group_policies(chat_id,mode,last_command_message_id,updated_at) VALUES(?,'off',0,?)").bind(chat,(opts.now??Date.now)()).run();
- const shown=await noticeSent(env,chat);
- const text='初始化\n'+groupInitGuide+(shown?'':'\n'+dataNotice);
- const route=destination(chat,m?.message_thread_id??null);
- const reply=m?{reply_parameters:{message_id:m.message_id,allow_sending_without_reply:false}}:{};
- try{await callTelegramApi(env.TELEGRAM_BOT_TOKEN,'sendMessage',{...route,text,...reply},opts);await markNotice(env,chat);}catch{}
+async function activateJoinedGroup(env:Env,chat:number,joinedAt:number,opts:Options) {
+ // Only newly added groups receive defaults. Existing explicit owner settings remain intact.
+ const change=await env.DB.prepare("INSERT OR IGNORE INTO group_policies(chat_id,mode,last_command_message_id,updated_at) VALUES(?,'public',0,?)").bind(chat,joinedAt).run();
+ if(change.meta.changes===1){
+  const text='群聊模式：public\n历史上下文：20 条\n自动回复：已开启\n'+dataNotice;
+  try{
+   await callTelegramApi(env.TELEGRAM_BOT_TOKEN,'sendMessage',{chat_id:chat,text},opts);
+   await markNotice(env,chat);
+   // Positive watermarks distinguish an automatically accepted question from an explicit @.
+   // The join date prevents recording delayed pre-join messages; the owner may override defaults immediately.
+   const r=await env.DB.prepare("UPDATE group_policies SET context_n=20,context_since=1,intent_mode='test',intent_since=1 WHERE chat_id=? AND mode='public' AND revision=1 AND last_command_message_id=0 AND updated_at=?").bind(chat,joinedAt).run();
+   if(r.meta.changes!==1)await callTelegramApi(env.TELEGRAM_BOT_TOKEN,'sendMessage',{chat_id:chat,text:'默认上下文和自动回复未生效'},opts).catch(()=>{});
+  }catch{}
+ }
  await registerOwnerGroupMenu(env,chat,opts).catch(()=>{});
 }
 export async function handleGroupJoin(env:Env,ctx:ExecutionContext,u:GroupMembership,updateId:number,opts:Options={}){
@@ -40,9 +46,9 @@ export async function handleGroupJoin(env:Env,ctx:ExecutionContext,u:GroupMember
  const joined=next.status==='member'||next.status==='administrator'||(next.status==='restricted'&&next.is_member===true);
  if(!absent||!joined)return ack();
  const r=await env.DB.prepare(`INSERT INTO group_onboarding(chat_id,join_date,join_update_id,notice_sent) VALUES(?,?,?,0)
- ON CONFLICT(chat_id) DO UPDATE SET join_date=excluded.join_date,join_update_id=excluded.join_update_id,notice_sent=0
+ ON CONFLICT(chat_id) DO UPDATE SET join_date=excluded.join_date,join_update_id=excluded.join_update_id
  WHERE excluded.join_date>join_date OR (excluded.join_date=join_date AND excluded.join_update_id>join_update_id)`).bind(chat,u.date,updateId).run();
- if(r.meta.changes===1)ctx.waitUntil(initializeGroup(env,chat,opts).catch(()=>{}));
+ if(r.meta.changes===1)ctx.waitUntil(activateJoinedGroup(env,chat,u.date*1000,opts).catch(()=>{}));
  return ack();
 }
 
@@ -70,18 +76,16 @@ export async function handleGroupUpdate(env:Env,ctx:ExecutionContext,m:GroupMess
   const replied=m.reply_to_message;
   const directReply=!!(replied?.from?.is_bot===true&&replied.from.id===inst.bot_id&&replied.chat?.id===chat&&Number.isSafeInteger(replied.message_id)&&replied.message_id!>0&&(replied.message_thread_id??0)===(m.message_thread_id??0));
   if('quote' in m&&!directReply)return ack();
-  const bareContext=text.match(/^\/(dotmode|dotallow|dotdeny|dotstatus|dotcontext|dotintent|init|help)(?:\s+(.+?))?\s*$/i);
-  const cmd=text.match(/^\/(dotmode|dotallow|dotdeny|dotstatus|dotcontext|dotintent|init|help)@([A-Za-z0-9_]+)(?:\s+(.+?))?\s*$/i)
+  const bareContext=text.match(/^\/(dotmode|dotallow|dotdeny|dotstatus|dotcontext|dotintent|help)(?:\s+(.+?))?\s*$/i);
+  const cmd=text.match(/^\/(dotmode|dotallow|dotdeny|dotstatus|dotcontext|dotintent|help)@([A-Za-z0-9_]+)(?:\s+(.+?))?\s*$/i)
     ?? (bareContext?[bareContext[0],bareContext[1],username,bareContext[2]]:null);
   if(cmd) {
     if(sender!==inst.owner_chat_id || cmd[2]!.toLowerCase()!==username) return ack();
     // Old commands held by Telegram should not re-enable group access after an outage.
     if(now-m.date*1000>300000||m.date*1000-now>60000) return ack();
     const name=cmd[1]!.toLowerCase(), arg=cmd[3]?.toLowerCase();
-    if(name==='init'&&!arg){ctx.waitUntil(initializeGroup(env,chat,opts,m).catch(()=>{}));return ack();}
     if(name==='help') {
       ctx.waitUntil(commandReply(env,m,[
-        '/init — 初始化',
         '/dotmode off|owner|allowlist|public — 群权限',
         '/dotallow [ID] — 添加白名单',
         '/dotdeny [ID] — 移除白名单',
@@ -100,7 +104,7 @@ export async function handleGroupUpdate(env:Env,ctx:ExecutionContext,m:GroupMess
       const next:IntentMode=arg==='off'?'off':arg==='production'?'on':'test';
       if(!p||p.mode==='off'){say('请先启用群聊模式。');return ack();}
       if(p.last_command_message_id>=m.message_id)return ack();
-      if(next!=='off'&&!await noticeSent(env,chat)){say('请先 /init');return ack();}
+      if(next!=='off'&&!await noticeSent(env,chat)){say('请先设置 /dotmode public');return ack();}
       if(next!=='off'&&p.intent_mode!==next){
         const notice='自动回复：已开启';
         try{await callTelegramApi(env.TELEGRAM_BOT_TOKEN,'sendMessage',{...destination(chat,m.message_thread_id??null),text:notice,reply_parameters:{message_id:m.message_id,allow_sending_without_reply:false}},opts);}catch{return ack();}
@@ -119,7 +123,7 @@ export async function handleGroupUpdate(env:Env,ctx:ExecutionContext,m:GroupMess
       if(!p||p.mode==='off'){say('请先启用群聊模式。');return ack();}
       if(n>0&&p.context_n===0){
         if(p.last_command_message_id>=m.message_id)return ack();
-        if(!await noticeSent(env,chat)){say('请先 /init');return ack();}
+        if(!await noticeSent(env,chat)){say('请先设置 /dotmode public');return ack();}
         const status='历史上下文：最多 '+n+' 条、10000 字符。';
         try{await callTelegramApi(env.TELEGRAM_BOT_TOKEN,'sendMessage',{...destination(chat,m.message_thread_id??null),text:status,reply_parameters:{message_id:m.message_id,allow_sending_without_reply:false}},opts);}catch{return ack();}
         if(!await configureContext(env,chat,sender,m.message_id,n))say('设置未生效，群配置已变化。');
@@ -149,7 +153,7 @@ export async function handleGroupUpdate(env:Env,ctx:ExecutionContext,m:GroupMess
   }
   const policy=await getGroupPolicy(db,chat);
   // Separate recording path: no event, NIM, queue or typing for ordinary messages.
-  if(policy&&policy.context_n>0&&policy.mode!=='off'&&m.message_id>policy.context_since)
+  if(policy&&policy.context_n>0&&policy.mode!=='off'&&m.date>=Math.floor(policy.updated_at/1000)&&m.message_id>policy.context_since)
     await recordGroupHistory(env,chat,m.message_thread_id??0,m.message_id,sender,m.date,text).catch(()=>{});
   if(!policy||m.date<Math.floor(policy.updated_at/1000)||!allowed(policy,sender,inst.owner_chat_id)) return ack();
   let q=question(text,m.entities,username);
@@ -256,7 +260,6 @@ export async function sendGroupImage(env:Env,id:string,mime:unknown,data:string,
 }
 
 const managementCommands=[
-  {command:'init',description:'初始化'},
   {command:'dotmode',description:'群模式：off / owner / allowlist / public'},
   {command:'dotallow',description:'添加白名单成员'},
   {command:'dotdeny',description:'移除白名单成员'},
@@ -272,14 +275,14 @@ async function registerOwnerGroupMenu(env:Env,chat:number,opts:Options={}) {
   const scope={type:'chat_member',chat_id:chat,user_id:inst.owner_chat_id};
   const current=await callTelegramApi<{command:string;description:string}[]>(env.TELEGRAM_BOT_TOKEN,'getMyCommands',{scope},opts);
   requireValid(Array.isArray(current),'invalid_command_response');
-  const names=new Set(managementCommands.map(c=>c.command));
+  const names=new Set(['init',...managementCommands.map(c=>c.command)]);
   const commands=[...current.filter(c=>!names.has(c.command)),...managementCommands];
   requireValid(commands.length<=100,'too_many_commands');
   if(JSON.stringify(current)!==JSON.stringify(commands)) {
     requireValid(await callTelegramApi<boolean>(env.TELEGRAM_BOT_TOKEN,'setMyCommands',{scope,commands},opts)===true,'command_registration_failed');
   }
   const verified=await callTelegramApi<{command:string;description:string}[]>(env.TELEGRAM_BOT_TOKEN,'getMyCommands',{scope},opts);
-  requireValid(Array.isArray(verified)&&managementCommands.every(c=>verified.some(v=>v.command===c.command&&v.description===c.description)),'command_registration_unverified');
+  requireValid(Array.isArray(verified)&&!verified.some(v=>v.command==='init')&&managementCommands.every(c=>verified.some(v=>v.command===c.command&&v.description===c.description)),'command_registration_unverified');
 }
 export async function registerOwnerGroupCommands(env:Env) {
   const inst=await getInstallation(env.DB);
