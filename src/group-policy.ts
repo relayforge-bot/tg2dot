@@ -1,7 +1,7 @@
 import { getInstallation, type MessageRow } from './db.ts';
 export const groupModes = ['off','owner','allowlist','public'] as const;
 export type GroupMode = typeof groupModes[number];
-export interface Policy { chat_id:number; mode:GroupMode; allowlist_json:string; revision:number; last_command_message_id:number; updated_at:number }
+export interface Policy { chat_id:number; mode:GroupMode; allowlist_json:string; revision:number; last_command_message_id:number; updated_at:number; context_n:number; context_since:number }
 export interface GroupRoute { event_id:string; chat_id:number; sender_id:number; policy_revision:number }
 export const isGroupMessage = (msg:MessageRow) => msg.message_type === 'group_text' && msg.topic_key.startsWith('group:');
 export const getGroupPolicy = (db:D1Database, chat:number) => db.prepare('SELECT * FROM group_policies WHERE chat_id=?').bind(chat).first<Policy>();
@@ -29,7 +29,10 @@ export async function changeGroupPolicy(db:D1Database, chat:number, owner:number
   if(member) ids=member.add?[...new Set([...ids,member.id])]:ids.filter(id=>id!==member.id);
   if(ids.length>1000) return null;
   const nextMode=mode??old?.mode??'off';
-  const change=old?await db.prepare('UPDATE group_policies SET mode=?,allowlist_json=?,revision=revision+1,last_command_message_id=?,updated_at=? WHERE chat_id=? AND revision=? AND last_command_message_id<?')
-    .bind(nextMode,JSON.stringify(ids),messageId,now,chat,old.revision,messageId).run():await db.prepare('INSERT OR IGNORE INTO group_policies(chat_id,mode,allowlist_json,last_command_message_id,updated_at) VALUES(?,?,?,?,?)').bind(chat,nextMode,JSON.stringify(ids),messageId,now).run();
+  const change=old?(await db.batch([
+    db.prepare("UPDATE group_policies SET mode=?,allowlist_json=?,revision=revision+1,last_command_message_id=?,updated_at=?,context_n=CASE WHEN ?='off' THEN 0 ELSE context_n END WHERE chat_id=? AND revision=? AND last_command_message_id<?")
+      .bind(nextMode,JSON.stringify(ids),messageId,now,nextMode,chat,old.revision,messageId),
+    db.prepare("DELETE FROM group_history WHERE chat_id=? AND EXISTS(SELECT 1 FROM group_policies WHERE chat_id=? AND mode='off' AND last_command_message_id=?)").bind(chat,chat,messageId),
+  ]))[0]!:await db.prepare('INSERT OR IGNORE INTO group_policies(chat_id,mode,allowlist_json,last_command_message_id,updated_at) VALUES(?,?,?,?,?)').bind(chat,nextMode,JSON.stringify(ids),messageId,now).run();
   return change.meta.changes===1 ? getGroupPolicy(db,chat):null;
 }

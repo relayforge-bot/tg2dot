@@ -13,6 +13,9 @@ const journal = JSON.parse(await read('drizzle/meta/_journal.json'));
 const snapshot = JSON.parse(await read('drizzle/meta/0000_snapshot.json'));
 const groupSnapshot = JSON.parse(await read('drizzle/meta/0001_snapshot.json'));
 const imageSnapshot = JSON.parse(await read('drizzle/meta/0002_snapshot.json'));
+const contextSnapshot = JSON.parse(await read('drizzle/meta/0003_snapshot.json'));
+assert.equal(contextSnapshot.prevId,imageSnapshot.id);
+assert.equal(journal.entries[3].tag,'0003_group_context');
 assert.equal(imageSnapshot.prevId, groupSnapshot.id);
 assert.equal(journal.entries[2].tag,'0002_group_image_claim');
 assert.equal(groupSnapshot.prevId, snapshot.id);
@@ -29,9 +32,10 @@ try {
   db.exec(await read('drizzle/0000_init.sql'));
   db.exec(await read('drizzle/0001_group_modes.sql'));
   db.exec(await read('drizzle/0002_group_image_claim.sql'));
-  for (const table of [...tables, 'group_policies','group_questions']) {
+  db.exec(await read('drizzle/0003_group_context.sql'));
+  for (const table of [...tables, 'group_policies','group_questions','group_history','nim_health']) {
     const columns = db.prepare('PRAGMA table_info(' + table + ')').all().map(c => c.name);
-    assert.deepEqual(columns, Object.keys(imageSnapshot.tables[table].columns));
+    assert.deepEqual(columns, Object.keys(contextSnapshot.tables[table].columns));
   }
 } finally {
   db.close();
@@ -54,8 +58,8 @@ const list = await rpc('tools/list');
 assert.equal(list.resultType, 'complete');
 assert.equal(list.ttlMs, 0);
 assert.equal(list.cacheScope, 'private');
-assert.equal(list.tools.length, 15);
-assert.equal(new Set(list.tools.map(t => t.name)).size, 15);
+assert.equal(list.tools.length, 16);
+assert.equal(new Set(list.tools.map(t => t.name)).size, 16);
 function inspect(schema) {
   if (!schema || typeof schema !== 'object') return;
   for (const key of Object.keys(schema.properties ?? {})) {

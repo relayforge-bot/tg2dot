@@ -12,7 +12,7 @@ export const delivery = {
   delivery: { url: 'https://hooks.example.org/event', mode: 'webhook', secret: 'whsec_' + Buffer.alloc(32, 1).toString('base64') },
 };
 const contents = readFileSync(new URL('../dist/server/index.js', import.meta.url), 'utf8');
-const migrations = ['0000_init.sql','0001_group_modes.sql','0002_group_image_claim.sql'].map(name => readFileSync(new URL('../dist/.openai/drizzle/'+name, import.meta.url), 'utf8'));
+const migrations = ['0000_init.sql','0001_group_modes.sql','0002_group_image_claim.sql','0003_group_context.sql'].map(name => readFileSync(new URL('../dist/.openai/drizzle/'+name, import.meta.url), 'utf8'));
 export const ok = result => Response.json({ ok: true, result });
 export const fail = (status, description) => Response.json({ ok: false, error_code: status, description }, { status });
 export const sent = (overrides = {}) => ({ chat: { id: 42 }, message_id: 400, date: 1030, ...overrides });
@@ -26,13 +26,17 @@ export const callback = (data, extra = {}) => ({
   }), ...extra },
 });
 
-export async function bridge(t, { active = true, migrate = true, initialToken = token } = {}) {
+export async function bridge(t, { active = true, migrate = true, initialToken = token, nimKey = 'test-nim-key' } = {}) {
   const calls = [], handlers = {}, threads = new Map();
   const state = { bot: 123, webhook: '' };
   const by = method => calls.filter(c => c.method === method);
   async function handler(req) {
     const url = new URL(req.url);
     const hook = req.url === delivery.delivery.url;
+    if(url.hostname==='integrate.api.nvidia.com') {
+      const call={method:'nim',body:await req.json(),headers:req.headers};calls.push(call);
+      return handlers.nim?handlers.nim(call):Response.json({choices:[{message:{content:'摘要：活动在周日下午两点举行。'}}]});
+    }
     if (!hook && url.hostname !== 'api.telegram.org') return fail(500);
     const file = url.pathname.startsWith('/file/');
     const form = req.headers.get('content-type')?.startsWith('multipart/');
@@ -62,7 +66,7 @@ export async function bridge(t, { active = true, migrate = true, initialToken = 
     workers: [{ config: {
       name: 'bridge', compatibilityDate: '2026-09-01', compatibilityFlags: ['global_fetch_strictly_public'],
       manifest: { mainModule: 'index.js', modules: { 'index.js': { type: 'esm', contents } } },
-      env: { DB: { type: 'd1', id: 'DB' }, ...(value && { TELEGRAM_BOT_TOKEN: { type: 'text', value } }) },
+      env: { DB: { type: 'd1', id: 'DB' }, ...(value && { TELEGRAM_BOT_TOKEN: { type: 'text', value } }), ...(nimKey && { NVIDIA_NIM_API_KEY:{type:'text',value:nimKey} }) },
     }, dev: { outboundService: { type: 'fetcher', handler } } }],
   });
   const mf = new Miniflare(config(initialToken));

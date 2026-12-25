@@ -1,3 +1,4 @@
+import { configureContext, recordGroupHistory, readGroupHistory, MAX_HISTORY_MESSAGES } from './group-context.ts';
 import { prepareGroupPhoto } from './media.ts';
 import { claimNextForTopic, getInstallation, getMessageByEventId, getSubscription, markMessageRead, sha256Hex, type Env } from './db.ts';
 import { allowed, authorizedGroupRoute, changeGroupPolicy, getGroupPolicy, groupModes, type GroupMode } from './group-policy.ts';
@@ -28,13 +29,29 @@ export async function handleGroupUpdate(env:Env,ctx:ExecutionContext,m:GroupMess
   const inst=await getInstallation(db);
   if(inst?.state!=='active'||!inst.owner_chat_id||inst.bot_id!==botIdFromToken(token)||!inst.bot_username||!inst.webhook_active) return ack();
   const username=inst.bot_username.toLowerCase(), text=m.text, sender=m.from.id, chat=m.chat.id;
-  const cmd=text.match(/^\/(dotmode|dotallow|dotdeny|dotstatus)@([A-Za-z0-9_]+)(?:\s+([^\s]+))?\s*$/i);
+  const cmd=text.match(/^\/(dotmode|dotallow|dotdeny|dotstatus|dotcontext)@([A-Za-z0-9_]+)(?:\s+(.+?))?\s*$/i);
   if(cmd) {
     if(sender!==inst.owner_chat_id || cmd[2]!.toLowerCase()!==username) return ack();
     // Old commands held by Telegram should not re-enable group access after an outage.
     if(now-m.date*1000>300000||m.date*1000-now>60000) return ack();
     const name=cmd[1]!.toLowerCase(), arg=cmd[3]?.toLowerCase();
-    if(name==='dotstatus') { const p=await getGroupPolicy(db,chat);ctx.waitUntil(commandReply(env,m,`群聊模式：${p?.mode??'off'}。`,opts));return ack(); }
+    if(name==='dotstatus') { const p=await getGroupPolicy(db,chat);ctx.waitUntil(commandReply(env,m,`群聊模式：${p?.mode??'off'}；历史上下文：${p?.context_n??0} 条。`,opts));return ack(); }
+    if(name==='dotcontext') {
+      const p=await getGroupPolicy(db,chat);
+      const say=(v:string)=>ctx.waitUntil(commandReply(env,m,v,opts));
+      if(!arg){say('历史上下文：'+(p?.context_n??0)+' 条。设置：/dotcontext@'+username+' 0~999。首次启用须追加 confirm，表示已告知群员并取得记录及 NVIDIA 免费原型摘要的授权。');return ack();}
+      const a=arg.match(/^(\d+)(?:\s+(confirm))?$/), n=a?Number(a[1]):-1;
+      if(!Number.isSafeInteger(n)||n<0||n>MAX_HISTORY_MESSAGES){say('已达到限制或参数无效：请输入 0～999。');return ack();}
+      if(!p||p.mode==='off'){say('请先启用群聊模式。');return ack();}
+      if(n>0&&p.context_n===0&&a?.[2]!=='confirm'){say('首次启用需先告知群成员、取得记录和 NVIDIA 试用摘要的授权，再输入 /dotcontext@'+username+' '+n+' confirm。');return ack();}
+      if(n>0&&p.context_n===0){
+        if(p.last_command_message_id>=m.message_id)return ack();
+        // Do not begin recording if the group notice fails to send.
+        try{await callTelegramApi(env.TELEGRAM_BOT_TOKEN,'sendMessage',{...destination(chat,m.message_thread_id??null),text:'群聊上下文试验即将启用：普通文字会保存在桥接数据库，仅被 @ 时读取最近消息；超过500字符的历史消息可能发送给 NVIDIA 免费试用模型（可能记录输入和输出）摘要。群主已确认取得授权。不同话题隔离，关闭即清空缓存。'},opts);}catch{return ack();}
+      }
+      if(await configureContext(env,chat,sender,m.message_id,n))say(n===0?'历史上下文已关闭，缓存已清空。':'历史上下文：最多 '+n+' 条、10000 字符。');
+      return ack();
+    }
     if(name==='dotmode') {
       if(!groupModes.includes(arg as GroupMode)) {ctx.waitUntil(commandReply(env,m,'用法：/dotmode@'+username+' off|owner|allowlist|public',opts));return ack();}
       const p=await changeGroupPolicy(db,chat,sender,m.message_id,now,arg as GroupMode);
@@ -47,9 +64,12 @@ export async function handleGroupUpdate(env:Env,ctx:ExecutionContext,m:GroupMess
     if(p) ctx.waitUntil(commandReply(env,m,`白名单已${name==='dotallow'?'添加':'移除'}该成员。`,opts));
     return ack();
   }
+  const policy=await getGroupPolicy(db,chat);
+  // Separate recording path: no event, NIM, queue or typing for ordinary messages.
+  if(policy&&policy.context_n>0&&policy.mode!=='off'&&m.message_id>policy.context_since)
+    await recordGroupHistory(env,chat,m.message_thread_id??0,m.message_id,sender,m.date,text).catch(()=>{});
   const q=question(text,m.entities,username);
   if(!validText(q,2000)) return ack();
-  const policy=await getGroupPolicy(db,chat);
   if(!policy||m.date<Math.floor(policy.updated_at/1000)||!allowed(policy,sender,inst.owner_chat_id)) return ack();
   const thread=m.message_thread_id??null, topic=`group:${chat}:${thread??0}`;
   const event= 'evt_tg_'+await sha256Hex([inst.bot_id,chat,updateId,m.message_id].join(':'));
@@ -78,12 +98,15 @@ async function getQuestion(env:Env,id:string) {
   return {msg,route};
 }
 export async function readGroupQuestion(env:Env,ctx:ExecutionContext,id:string) {
-  const {msg}=await getQuestion(env,id);
+  const {msg,route}=await getQuestion(env,id);
   if(await markMessageRead(env.DB,id,Date.now())) {
     await groupResponseStatus(env,id,'begin').catch(()=>{});
     ctx.waitUntil(pulseTyping(()=>groupResponseStatus(env,id,'keep'),true));
   }
-  return {ok:true,scope:'group_public',event_id:id,text:msg.text};
+  const history=await readGroupHistory(env,ctx,msg,route).catch(()=>undefined);
+  // Recheck original authorization after potentially slow summarization.
+  await getQuestion(env,id);
+  return {ok:true,scope:'group_public',event_id:id,text:msg.text,...(history!==undefined?{history}: {})};
 }
 export async function replyGroupQuestion(env:Env,id:string,text:string,opts:Options={}) {
   requireValid(validText(text,4000),'invalid_text');
@@ -140,6 +163,7 @@ const managementCommands=[
   {command:'dotallow',description:'添加白名单成员（回复其消息或输入 ID）'},
   {command:'dotdeny',description:'移除白名单成员（回复其消息或输入 ID）'},
   {command:'dotstatus',description:'查看当前群模式'},
+  {command:'dotcontext',description:'查看或设置历史消息条数（0～999）'},
 ];
 async function registerOwnerGroupMenu(env:Env,chat:number,opts:Options={}) {
   const inst=await getInstallation(env.DB);

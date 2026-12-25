@@ -1,0 +1,88 @@
+import assert from 'node:assert/strict';
+import {test} from 'node:test';
+import {bridge,ok,message,sent} from './bridge.mjs';
+import {Response} from 'miniflare';
+const g=(id,chat,user,text,thread=0)=>message(id,{chat:{id:chat,type:'supergroup'},from:{id:user,is_bot:false},text,...(thread?{message_thread_id:thread}:{}),...(text.startsWith('@bridge_bot ')?{entities:[{type:'mention',offset:0,length:11}]}:{})});
+const send=(b,id,chat,user,text,thread=0)=>b.webhook(g(id,chat,user,text,thread));
+const mode=(b,id,chat,m)=>send(b,id,chat,42,'/dotmode@bridge_bot '+m);
+const ctx=(b,id,chat,n,user=42)=>send(b,id,chat,user,'/dotcontext@bridge_bot '+n);
+const ev=b=>b.by('event').map(x=>x.body.eventId);
+async function setup(t){
+ const b=await bridge(t);await b.run("UPDATE installation SET bot_username='bridge_bot',webhook_active=1 WHERE id=1");
+ b.handlers.sendMessage=({body})=>ok(sent({chat:{id:body.chat_id},message_thread_id:body.message_thread_id}));
+ await b.subscribe();return b;
+}
+const read=(b,id)=>b.tool('telegram_read_group_question',{event_id:id});
+test('context defaults off; first enable requires owner confirmation; plain text does not wake Dot',async t=>{
+ const b=await setup(t);await mode(b,10,-101,'public');
+ await send(b,11,-101,77,'before');
+ await ctx(b,12,-101,'10 confirm',77);await ctx(b,13,-101,'1000');await ctx(b,14,-101,'10');
+ await send(b,15,-101,77,'not enabled');
+ assert.equal((await b.first('SELECT context_n FROM group_policies WHERE chat_id=-101')).context_n,0);
+ assert.equal((await b.first('SELECT count(*) c FROM group_history')).c,0);
+ await ctx(b,16,-101,'10 confirm');await send(b,17,-101,77,'first');await send(b,17,-101,77,'first');
+ assert.equal(ev(b).length,0);assert.equal(b.by('nim').length,0);
+ assert.equal((await b.first('SELECT count(*) c FROM group_history')).c,1);
+ await send(b,18,-101,77,'@bridge_bot hello');
+ const q=await read(b,ev(b)[0]);assert.match(q.history,/first/);assert.doesNotMatch(q.history,/before|not enabled|hello/);
+});
+test('history is same group/topic and fenced at zero or off, including stale messages',async t=>{
+ const b=await setup(t);await mode(b,20,-101,'public');await mode(b,21,-102,'public');await ctx(b,22,-101,'2 confirm');await ctx(b,23,-102,'2 confirm');
+ await send(b,24,-101,77,'topic A',9);await send(b,25,-101,77,'topic B',10);await send(b,26,-102,77,'other group',9);
+ await send(b,27,-101,77,'new A',9);await send(b,28,-101,77,'@bridge_bot question',9);
+ const q=await read(b,ev(b)[0]);assert.match(q.history,/topic A/);assert.match(q.history,/new A/);assert.doesNotMatch(q.history,/topic B|other group/);
+ await ctx(b,29,-101,'0');assert.equal((await b.first('SELECT count(*) c FROM group_history WHERE chat_id=-101')).c,0);
+ await ctx(b,30,-101,'5 confirm');await send(b,24,-101,77,'stale',9);
+ assert.equal((await b.first('SELECT count(*) c FROM group_history WHERE chat_id=-101')).c,0);
+ await send(b,31,-101,77,'new history');await mode(b,32,-101,'off');
+ assert.equal((await b.first('SELECT count(*) c FROM group_history WHERE chat_id=-101')).c,0);
+ assert.equal((await b.first('SELECT context_n FROM group_policies WHERE chat_id=-101')).context_n,0);
+});
+test('long summary is lazily generated, retries a different free model, caches and caps output',async t=>{
+ const b=await setup(t);await mode(b,40,-101,'public');await ctx(b,41,-101,'999 confirm');
+ const long='测试通知：'+'长文本内容。'.repeat(100);
+ b.handlers.nim=({body})=>b.by('nim').length===1?Response.json({error:'temporary'},{status:503}):Response.json({choices:[{message:{content:'关键事实：周日下午两点。'+'补充。'.repeat(50)}}]});
+ await send(b,42,-101,77,long);assert.equal(b.by('nim').length,0);
+ await send(b,43,-101,77,'@bridge_bot question');
+ const q=await read(b,ev(b)[0]);assert.equal(b.by('nim').length,2);
+ assert.notEqual(b.by('nim')[0].body.model,b.by('nim')[1].body.model);
+ assert.match(q.history,/关键事实/);assert.ok(q.history.length<200);
+ assert.ok(!JSON.stringify(b.by('nim')[0].body).includes('-101'));
+ const row=await b.first('SELECT summary FROM group_history WHERE message_id=42');assert.ok(row.summary.length<=100);
+ await read(b,ev(b)[0]);assert.equal(b.by('nim').length,2);
+});
+test('history caps total rendered characters and favors newest; no AI for short text',async t=>{
+ const b=await setup(t);await mode(b,50,-101,'public');await ctx(b,51,-101,'999 confirm');
+ for(let i=52;i<83;i++)await send(b,i,-101,77,'item'+i+' '+String(i).repeat(220));
+ await send(b,83,-101,77,'@bridge_bot question');
+ const q=await read(b,ev(b)[0]);assert.ok(q.history.length<=10000);assert.match(q.history,/item82/);assert.doesNotMatch(q.history,/item52/);
+ assert.equal(b.by('nim').length,0);
+});
+test('synthetic NIM diagnostic is owner-only and no group data is required',async t=>{
+ const b=await setup(t);
+ assert.equal((await b.rpc('tools/call',{name:'bridge_test_nim',arguments:{}},'other')).status,403);
+ const q=await b.tool('bridge_test_nim',{});assert.equal(q.ok,true);assert.equal(q.nim_ok,true);assert.ok(q.summary.length<=100);
+ assert.equal(b.by('nim').length,1);
+ const status=await b.tool('bridge_status');assert.equal(typeof status.database_size_bytes,'number');
+});
+test('three exhausted summary jobs alert only paired owner once, use extracts, and never repeat',async t=>{
+ const b=await setup(t);await mode(b,100,-101,'public');await ctx(b,101,-101,'999 confirm');
+ b.handlers.nim=()=>Response.json({error:'unavailable'},{status:503});
+ for(let j=0;j<4;j++){
+  const i=102+j*2;await send(b,i,-101,77,'通知：周日下午两点。'+'长文字内容。'.repeat(100));
+  await send(b,i+1,-101,77,'@bridge_bot question');
+  const q=await read(b,ev(b).at(-1));assert.match(q.history,/周日下午两点/);
+ }
+ const status=await b.tool('bridge_status');assert.equal(status.nim_health.consecutive_failures,4);assert.equal(b.by('nim').length,12);
+ const until=Date.now()+3000;while(Date.now()<until&&!b.by('sendMessage').some(x=>x.body.chat_id===42&&x.body.text.includes('NIM')))await new Promise(r=>setTimeout(r,25));
+ const alerts=b.by('sendMessage').filter(x=>x.body.chat_id===42&&x.body.text.includes('NIM'));
+ assert.equal(alerts.length,1);assert.doesNotMatch(alerts[0].body.text,/周日下午两点/);
+ await read(b,ev(b).at(-1));assert.equal(b.by('nim').length,12);
+});
+test('failed group notice does not enable recording',async t=>{
+ const b=await setup(t);await mode(b,200,-101,'public');
+ b.handlers.sendMessage=()=>Response.json({ok:false,error_code:403,description:'forbidden'},{status:403});
+ await ctx(b,201,-101,'10 confirm');await send(b,202,-101,77,'unconsented');
+ assert.equal((await b.first('SELECT context_n FROM group_policies WHERE chat_id=-101')).context_n,0);
+ assert.equal((await b.first('SELECT count(*) c FROM group_history')).c,0);
+});

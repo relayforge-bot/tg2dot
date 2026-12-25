@@ -126,7 +126,7 @@ test('management command menu is scoped exclusively to the paired owner within k
   const r=await call();assert.equal(r.ok,true);
   const set=b.by('setMyCommands').at(-1).body;
   assert.deepEqual(set.scope,{type:'chat_member',chat_id:-1001,user_id:42});
-  assert.deepEqual(set.commands.map(x=>x.command),['dotmode','dotallow','dotdeny','dotstatus']);
+  assert.deepEqual(set.commands.map(x=>x.command),['dotmode','dotallow','dotdeny','dotstatus','dotcontext']);
   const count=b.by('setMyCommands').length;
   assert.equal((await call()).ok,true);
   assert.equal(b.by('setMyCommands').length,count);
