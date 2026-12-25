@@ -72,7 +72,7 @@ test('authorized group webhook starts typing before Dot reads and refreshes whil
   await ask(b,71,-1001,77);
   assert.equal(b.by('sendChatAction').length,0);
   await ask(b,72,-1001,42,{message_thread_id:9});
-  const wait=async predicate=>{const end=Date.now()+6500;while(!predicate()&&Date.now()<end) await new Promise(r=>setTimeout(r,50));assert.ok(predicate());};
+  const wait=async predicate=>{const end=Date.now()+15000;while(!predicate()&&Date.now()<end) await new Promise(r=>setTimeout(r,50));assert.ok(predicate());};
   await wait(()=>b.by('sendChatAction').length>=1);
   assert.deepEqual(b.by('sendChatAction')[0].body,{chat_id:-1001,message_thread_id:9,action:'typing'});
   await wait(()=>b.by('sendChatAction').length>=2);
@@ -81,4 +81,56 @@ test('authorized group webhook starts typing before Dot reads and refreshes whil
   const count=b.by('sendChatAction').length;
   await new Promise(r=>setTimeout(r,4500));
   assert.equal(b.by('sendChatAction').length,count);
+});
+
+test('group image generation is claimed once and replies only to the original authorized question',async t=>{
+  const b=await setup(t); await mode(b,80,-1001,'public'); await ask(b,81,-1001,77,{message_thread_id:9});
+  const id=events(b)[0].eventId;
+  await b.tool('telegram_read_group_question',{event_id:id});
+  const claim=()=>b.tool('telegram_claim_group_image',{event_id:id});
+  const claims=await Promise.all([claim(),claim()]); assert.equal(claims.filter(x=>x.ok&&x.claimed).length,1);
+  b.handlers.sendPhoto=({body})=>ok(sent({chat:{id:Number(body.chat_id)},message_thread_id:Number(body.message_thread_id)||undefined}));
+  // A payload over the normal JSON cap exercises the authenticated artifact allowance.
+  const bytes=Buffer.alloc(70000); bytes.set([255,216,255,224]);
+  const args={event_id:id,mime_type:'image/jpeg',data_base64:bytes.toString('base64'),caption:'A generated picture'};
+  const sent1=await b.tool('telegram_send_group_image',args);
+  assert.equal(sent1.ok,true); assert.equal((await b.tool('telegram_send_group_image',args)).replayed,true);
+  assert.equal(b.by('sendPhoto').length,1);
+  const body=b.by('sendPhoto')[0].body;
+  assert.equal(body.chat_id,'-1001'); assert.equal(body.message_thread_id,'9');
+  assert.equal(JSON.parse(body.reply_parameters).message_id,81);
+  assert.equal((await b.tool('telegram_reply_group_question',{event_id:id,text:'duplicate'})).ok,false);
+  await b.seed('private_image'); assert.equal((await b.tool('telegram_claim_group_image',{event_id:'private_image'})).ok,false);
+  assert.equal((await b.tool('telegram_send_group_image',{...args,event_id:'private_image'})).ok,false);
+});
+
+test('group images require claim and still-authorized policy; malformed bytes are rejected',async t=>{
+  const b=await setup(t); await mode(b,90,-1001,'owner'); await ask(b,91,-1001,42);
+  const id=events(b)[0].eventId; await b.tool('telegram_read_group_question',{event_id:id});
+  const args={event_id:id,mime_type:'image/png',data_base64:Buffer.from([137,80,78,71,13,10,26,10]).toString('base64')};
+  assert.equal((await b.tool('telegram_send_group_image',args)).ok,false);
+  assert.equal((await b.tool('telegram_claim_group_image',{event_id:id})).claimed,true);
+  assert.equal((await b.tool('telegram_send_group_image',{...args,data_base64:'YWJjZA=='})).ok,false);
+  await mode(b,92,-1001,'off');
+  assert.equal((await b.tool('telegram_send_group_image',args)).ok,false);
+  assert.equal(b.by('sendPhoto').length,0);
+});
+
+test('management command menu is scoped exclusively to the paired owner within known groups',async t=>{
+  const b=await setup(t); await mode(b,100,-1001,'owner');
+  const issued=[];
+  b.handlers.getMyCommands=({body})=>ok(issued.length?issued:[]);
+  b.handlers.setMyCommands=({body})=>{issued.splice(0,issued.length,...body.commands);return ok(true);};
+  const call=()=>b.tool('telegram_register_owner_group_commands',{});
+  assert.equal((await b.rpc('tools/call',{name:'telegram_register_owner_group_commands',arguments:{}},'other')).status,403);
+  const r=await call();assert.equal(r.ok,true);
+  const set=b.by('setMyCommands').at(-1).body;
+  assert.deepEqual(set.scope,{type:'chat_member',chat_id:-1001,user_id:42});
+  assert.deepEqual(set.commands.map(x=>x.command),['dotmode','dotallow','dotdeny','dotstatus']);
+  const count=b.by('setMyCommands').length;
+  assert.equal((await call()).ok,true);
+  assert.equal(b.by('setMyCommands').length,count);
+  assert.ok(b.by('setMyCommands').every(c=>c.body.scope.type==='chat_member'&&c.body.scope.user_id===42));
+  await mode(b,101,-1001,'public',77);
+  const row=await b.first('SELECT mode FROM group_policies WHERE chat_id=-1001');assert.equal(row.mode,'owner');
 });

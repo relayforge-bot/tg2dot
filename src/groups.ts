@@ -1,8 +1,9 @@
+import { prepareGroupPhoto } from './media.ts';
 import { claimNextForTopic, getInstallation, getMessageByEventId, getSubscription, markMessageRead, sha256Hex, type Env } from './db.ts';
 import { allowed, authorizedGroupRoute, changeGroupPolicy, getGroupPolicy, groupModes, type GroupMode } from './group-policy.ts';
 import { deliverMessageEvent } from './events.ts';
 import { destination, pulseTyping, requireValid, sendOnce, updateResponseStatusForRoute, validText, type Options } from './outbound.ts';
-import { botIdFromToken, callTelegramApi } from './telegram.ts';
+import { botIdFromToken, callTelegramApi, TelegramApiError } from './telegram.ts';
 
 type Actor={id:number;is_bot:boolean};
 interface GroupMessage { message_id:number;date:number;chat:{id:number;type:string};from?:Actor; text?:string;entities?:{type:string;offset:number;length:number}[];message_thread_id?:number;reply_to_message?:{from?:Actor;chat?:{id:number}} }
@@ -35,9 +36,9 @@ export async function handleGroupUpdate(env:Env,ctx:ExecutionContext,m:GroupMess
     const name=cmd[1]!.toLowerCase(), arg=cmd[3]?.toLowerCase();
     if(name==='dotstatus') { const p=await getGroupPolicy(db,chat);ctx.waitUntil(commandReply(env,m,`群聊模式：${p?.mode??'off'}。`,opts));return ack(); }
     if(name==='dotmode') {
-      if(!groupModes.includes(arg as GroupMode)) return ack();
+      if(!groupModes.includes(arg as GroupMode)) {ctx.waitUntil(commandReply(env,m,'用法：/dotmode@'+username+' off|owner|allowlist|public',opts));return ack();}
       const p=await changeGroupPolicy(db,chat,sender,m.message_id,now,arg as GroupMode);
-      if(p) ctx.waitUntil(commandReply(env,m,`群聊模式：${p.mode}。仅回答公开问题；不读取私人数据。`,opts));
+      if(p) {ctx.waitUntil(commandReply(env,m,`群聊模式：${p.mode}。仅回答公开问题及生成新图片；不读取私人数据。`,opts));ctx.waitUntil(registerOwnerGroupMenu(env,chat,opts).catch(()=>{}));}
       return ack();
     }
     const target=arg&&/^\d+$/.test(arg)?Number(arg):(!arg&&m.reply_to_message?.chat?.id===chat&&human(m.reply_to_message.from)?m.reply_to_message.from.id:null);
@@ -97,4 +98,73 @@ export async function replyGroupQuestion(env:Env,id:string,text:string,opts:Opti
 export async function groupResponseStatus(env:Env,id:string,action:'begin'|'keep'|'end',opts:Options={}) {
   const {msg,route}=await getQuestion(env,id);
   return updateResponseStatusForRoute(env.DB,env.TELEGRAM_BOT_TOKEN,route.chat_id,msg,action,{...opts,kind:'typing',timeoutMs:5000});
+}
+
+// One image generation reservation per authenticated group event. A duplicate
+// callback cannot consume another image-generation request; policy changes fence it.
+export async function claimGroupImage(env:Env,id:string) {
+  const {msg,route}=await getQuestion(env,id);
+  requireValid(msg.read_at!==null,'group_question_unread');
+  const now=Date.now();
+  requireValid(now < msg.received_at+1800000,'progress_expired');
+  const r=await env.DB.prepare(`UPDATE group_questions SET image_claimed_at=?
+    WHERE event_id=? AND image_claimed_at IS NULL AND policy_revision=?
+    AND EXISTS(SELECT 1 FROM group_policies WHERE chat_id=? AND revision=? AND mode!='off')
+    AND NOT EXISTS(SELECT 1 FROM outbox WHERE op_key=?)`)
+    .bind(now,id,route.policy_revision,route.chat_id,route.policy_revision,'reply:'+id).run();
+  return {ok:true,claimed:r.meta.changes===1};
+}
+export async function sendGroupImage(env:Env,id:string,mime:unknown,data:string,caption?:string,opts:Options={}) {
+  const {msg,route}=await getQuestion(env,id);
+  const claim=await env.DB.prepare('SELECT image_claimed_at FROM group_questions WHERE event_id=?').bind(id).first<{image_claimed_at:number|null}>();
+  requireValid(claim?.image_claimed_at!=null,'group_image_not_claimed');
+  requireValid(Date.now()<claim.image_claimed_at+1800000,'progress_expired');
+  requireValid(caption===undefined||validText(caption,1024),'invalid_caption');
+  const photo=await prepareGroupPhoto(mime,data);
+  const hash=await sha256Hex(JSON.stringify({kind:'group_image',eventId:id,caption,mime:photo.mime,sha256:photo.sha256}));
+  const form=new FormData();
+  form.set('chat_id',String(route.chat_id));
+  if(msg.thread_id!=null) form.set('message_thread_id',String(msg.thread_id));
+  form.set('reply_parameters',JSON.stringify({message_id:msg.message_id,allow_sending_without_reply:false}));
+  form.set('photo',photo.blob,photo.name);
+  if(caption) form.set('caption',caption);
+  // It is the single group reply, not a second independent artifact operation.
+  return sendOnce(env.DB,{kind:'reply',key:id,hash,chat:route.chat_id,thread:msg.thread_id,topicKey:msg.topic_key,msg},async()=>{
+    requireValid(await authorizedGroupRoute(env.DB,msg),'group_question_not_allowed');
+    return callTelegramApi(env.TELEGRAM_BOT_TOKEN,'sendPhoto',form,opts);
+  },opts);
+}
+
+const managementCommands=[
+  {command:'dotmode',description:'群模式：off / owner / allowlist / public'},
+  {command:'dotallow',description:'添加白名单成员（回复其消息或输入 ID）'},
+  {command:'dotdeny',description:'移除白名单成员（回复其消息或输入 ID）'},
+  {command:'dotstatus',description:'查看当前群模式'},
+];
+async function registerOwnerGroupMenu(env:Env,chat:number,opts:Options={}) {
+  const inst=await getInstallation(env.DB);
+  requireValid(inst?.state==='active'&&inst.owner_chat_id&&inst.bot_id===botIdFromToken(env.TELEGRAM_BOT_TOKEN),'pairing_required');
+  requireValid(await getGroupPolicy(env.DB,chat),'group_question_not_allowed');
+  const scope={type:'chat_member',chat_id:chat,user_id:inst.owner_chat_id};
+  const current=await callTelegramApi<{command:string;description:string}[]>(env.TELEGRAM_BOT_TOKEN,'getMyCommands',{scope},opts);
+  requireValid(Array.isArray(current),'invalid_command_response');
+  const names=new Set(managementCommands.map(c=>c.command));
+  const commands=[...current.filter(c=>!names.has(c.command)),...managementCommands];
+  requireValid(commands.length<=100,'too_many_commands');
+  if(JSON.stringify(current)!==JSON.stringify(commands)) {
+    requireValid(await callTelegramApi<boolean>(env.TELEGRAM_BOT_TOKEN,'setMyCommands',{scope,commands},opts)===true,'command_registration_failed');
+  }
+  const verified=await callTelegramApi<{command:string;description:string}[]>(env.TELEGRAM_BOT_TOKEN,'getMyCommands',{scope},opts);
+  requireValid(Array.isArray(verified)&&managementCommands.every(c=>verified.some(v=>v.command===c.command&&v.description===c.description)),'command_registration_unverified');
+}
+export async function registerOwnerGroupCommands(env:Env) {
+  const inst=await getInstallation(env.DB);
+  requireValid(inst?.state==='active'&&inst.owner_chat_id&&inst.bot_id===botIdFromToken(env.TELEGRAM_BOT_TOKEN),'pairing_required');
+  const rows=await env.DB.prepare('SELECT chat_id FROM group_policies ORDER BY chat_id LIMIT 100').all<{chat_id:number}>();
+  let registered=0,failed=0;const reasons:string[]=[];
+  for(const row of rows.results) {
+    try{await registerOwnerGroupMenu(env,row.chat_id);registered++;}
+    catch(err){failed++; reasons.push(err instanceof TelegramApiError ? err.kind+':'+(err.httpStatus??'') : err instanceof Error ? err.name : 'unknown');}
+  }
+  return {ok:failed===0,registered,failed,reasons};
 }

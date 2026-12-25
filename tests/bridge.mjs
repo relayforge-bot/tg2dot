@@ -12,7 +12,7 @@ export const delivery = {
   delivery: { url: 'https://hooks.example.org/event', mode: 'webhook', secret: 'whsec_' + Buffer.alloc(32, 1).toString('base64') },
 };
 const contents = readFileSync(new URL('../dist/server/index.js', import.meta.url), 'utf8');
-const migrations = ['0000_init.sql','0001_group_modes.sql'].map(name => readFileSync(new URL('../dist/.openai/drizzle/'+name, import.meta.url), 'utf8'));
+const migrations = ['0000_init.sql','0001_group_modes.sql','0002_group_image_claim.sql'].map(name => readFileSync(new URL('../dist/.openai/drizzle/'+name, import.meta.url), 'utf8'));
 export const ok = result => Response.json({ ok: true, result });
 export const fail = (status, description) => Response.json({ ok: false, error_code: status, description }, { status });
 export const sent = (overrides = {}) => ({ chat: { id: 42 }, message_id: 400, date: 1030, ...overrides });

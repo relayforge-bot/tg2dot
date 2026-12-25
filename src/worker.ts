@@ -24,7 +24,7 @@ async function mcp(request: Request, env: Env, ctx: ExecutionContext) {
     return Response.json({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } }, { status: 400 });
   }
   const { value, size } = parsed;
-  if (size > normalLimit && !(value?.method === 'tools/call' && value.params?.name === 'telegram_send_artifact')) {
+  if (size > normalLimit && !(value?.method === 'tools/call' && ['telegram_send_artifact','telegram_send_group_image'].includes(value.params?.name))) {
     return empty(413);
   }
   return handleMcp(request, env, ctx, value);

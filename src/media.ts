@@ -153,6 +153,14 @@ async function prepareFiles(files: ArtifactFile[]) {
   return prepared;
 }
 
+// Group output is limited to one newly generated PNG or JPEG, not general files.
+export async function prepareGroupPhoto(mime: unknown, data: string) {
+  requireValid(mime === 'image/jpeg' || mime === 'image/png', 'unsupported_mime_type');
+  const name = mime === 'image/jpeg' ? 'generated-image.jpg' : 'generated-image.png';
+  const [photo] = await prepareFiles([{ filename:name, mime_type:mime, data_base64:data }]);
+  return photo!;
+}
+
 export async function sendArtifact(db: D1Database, token: string, eventId: string,
   files: ArtifactFile[], caption?: string, opts: Options = {}) {
   const { chat, msg } = await ownerMessage(db, token, eventId);
