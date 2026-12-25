@@ -6,9 +6,14 @@ const dist = new URL('../dist/', import.meta.url);
 const read = path => readFile(new URL('.openai/' + path, dist), 'utf8');
 const worker = (await import(new URL('server/index.js', dist))).default;
 assert.equal(typeof worker.fetch, 'function');
-assert.deepEqual(JSON.parse(await read('hosting.json')), { d1: 'DB', r2: null, capabilities: ['mcp'] });
+const { project_id, ...hosting } = JSON.parse(await read('hosting.json'));
+assert.ok(project_id === undefined || typeof project_id === 'string');
+assert.deepEqual(hosting, { d1: 'DB', r2: null, capabilities: ['mcp'] });
 const journal = JSON.parse(await read('drizzle/meta/_journal.json'));
 const snapshot = JSON.parse(await read('drizzle/meta/0000_snapshot.json'));
+const groupSnapshot = JSON.parse(await read('drizzle/meta/0001_snapshot.json'));
+assert.equal(groupSnapshot.prevId, snapshot.id);
+assert.equal(journal.entries[1].tag,'0001_group_modes');
 assert.equal(journal.dialect, 'sqlite');
 assert.equal(journal.entries[0].tag, '0000_init');
 assert.equal(journal.entries[0].idx, 0);
@@ -19,9 +24,10 @@ assert.deepEqual(Object.keys(snapshot.tables).sort(), tables);
 const db = new DatabaseSync(':memory:');
 try {
   db.exec(await read('drizzle/0000_init.sql'));
-  for (const table of tables) {
+  db.exec(await read('drizzle/0001_group_modes.sql'));
+  for (const table of [...tables, 'group_policies','group_questions']) {
     const columns = db.prepare('PRAGMA table_info(' + table + ')').all().map(c => c.name);
-    assert.deepEqual(columns, Object.keys(snapshot.tables[table].columns));
+    assert.deepEqual(columns, Object.keys(groupSnapshot.tables[table].columns));
   }
 } finally {
   db.close();
@@ -44,8 +50,8 @@ const list = await rpc('tools/list');
 assert.equal(list.resultType, 'complete');
 assert.equal(list.ttlMs, 0);
 assert.equal(list.cacheScope, 'private');
-assert.equal(list.tools.length, 9);
-assert.equal(new Set(list.tools.map(t => t.name)).size, 9);
+assert.equal(list.tools.length, 12);
+assert.equal(new Set(list.tools.map(t => t.name)).size, 12);
 function inspect(schema) {
   if (!schema || typeof schema !== 'object') return;
   for (const key of Object.keys(schema.properties ?? {})) {

@@ -1,0 +1,96 @@
+import { claimNextForTopic, getInstallation, getMessageByEventId, getSubscription, markMessageRead, sha256Hex, type Env } from './db.ts';
+import { allowed, authorizedGroupRoute, changeGroupPolicy, getGroupPolicy, groupModes, type GroupMode } from './group-policy.ts';
+import { deliverMessageEvent } from './events.ts';
+import { destination, requireValid, sendOnce, updateResponseStatusForRoute, validText, type Options } from './outbound.ts';
+import { botIdFromToken, callTelegramApi } from './telegram.ts';
+
+type Actor={id:number;is_bot:boolean};
+interface GroupMessage { message_id:number;date:number;chat:{id:number;type:string};from?:Actor; text?:string;entities?:{type:string;offset:number;length:number}[];message_thread_id?:number;reply_to_message?:{from?:Actor;chat?:{id:number}} }
+const ack=()=>new Response(null,{status:200});
+const blockedKeys=['forward_origin','forward_date','forward_from','forward_from_chat','forward_sender_name','is_automatic_forward','external_reply','quote','business_connection_id','edit_date','sender_chat','via_bot'];
+function human(a:Actor|undefined):a is Actor {return !!a && a.is_bot===false && Number.isSafeInteger(a.id)&&a.id>0;}
+function question(text:string, entities:GroupMessage['entities'], username:string) {
+  // Explicitly addressed command works while Telegram's group privacy mode remains enabled.
+  const command=text.match(/^\/ask@([A-Za-z0-9_]+)\s+([\s\S]+)$/i);
+  if(command) return command[1]!.toLowerCase()===username?command[2]!.trim():'';
+  if(text.startsWith('/')) return '';
+  if(!Array.isArray(entities)) return '';
+  const mention=entities.find(e=>e.type==='mention' && Number.isSafeInteger(e.offset)&&e.offset>=0&&Number.isSafeInteger(e.length)&&e.length>0&&e.offset+e.length<=text.length&&text.slice(e.offset,e.offset+e.length).toLowerCase()==='@'+username);
+  return mention?(text.slice(0,mention.offset)+' '+text.slice(mention.offset+mention.length)).trim():'';
+}
+async function commandReply(env:Env,m:GroupMessage,text:string,opts:Options) {
+  await callTelegramApi(env.TELEGRAM_BOT_TOKEN,'sendMessage',{...destination(m.chat.id,m.message_thread_id??null),text,reply_parameters:{message_id:m.message_id,allow_sending_without_reply:false}},opts).catch(()=>{});
+}
+export async function handleGroupUpdate(env:Env,ctx:ExecutionContext,m:GroupMessage,updateId:number,opts:Options={}) {
+  const db=env.DB,token=env.TELEGRAM_BOT_TOKEN, now=(opts.now??Date.now)();
+  if(!['group','supergroup'].includes(m.chat?.type)||!Number.isSafeInteger(m.chat.id)||m.chat.id>=0||!human(m.from)||!Number.isSafeInteger(m.message_id)||m.message_id<=0||!Number.isSafeInteger(m.date)||m.date<=0||m.date>8640000000000||typeof m.text!=='string'||blockedKeys.some(k=>k in m)||(m.message_thread_id!=null&&(!Number.isSafeInteger(m.message_thread_id)||m.message_thread_id<=0))) return ack();
+  const inst=await getInstallation(db);
+  if(inst?.state!=='active'||!inst.owner_chat_id||inst.bot_id!==botIdFromToken(token)||!inst.bot_username||!inst.webhook_active) return ack();
+  const username=inst.bot_username.toLowerCase(), text=m.text, sender=m.from.id, chat=m.chat.id;
+  const cmd=text.match(/^\/(dotmode|dotallow|dotdeny|dotstatus)@([A-Za-z0-9_]+)(?:\s+([^\s]+))?\s*$/i);
+  if(cmd) {
+    if(sender!==inst.owner_chat_id || cmd[2]!.toLowerCase()!==username) return ack();
+    // Old commands held by Telegram should not re-enable group access after an outage.
+    if(now-m.date*1000>300000||m.date*1000-now>60000) return ack();
+    const name=cmd[1]!.toLowerCase(), arg=cmd[3]?.toLowerCase();
+    if(name==='dotstatus') { const p=await getGroupPolicy(db,chat);ctx.waitUntil(commandReply(env,m,`群聊模式：${p?.mode??'off'}。`,opts));return ack(); }
+    if(name==='dotmode') {
+      if(!groupModes.includes(arg as GroupMode)) return ack();
+      const p=await changeGroupPolicy(db,chat,sender,m.message_id,now,arg as GroupMode);
+      if(p) ctx.waitUntil(commandReply(env,m,`群聊模式：${p.mode}。仅回答公开问题；不读取私人数据。`,opts));
+      return ack();
+    }
+    const target=arg&&/^\d+$/.test(arg)?Number(arg):(!arg&&m.reply_to_message?.chat?.id===chat&&human(m.reply_to_message.from)?m.reply_to_message.from.id:null);
+    if(target==null||!Number.isSafeInteger(target)||target<=0) return ack();
+    const p=await changeGroupPolicy(db,chat,sender,m.message_id,now,undefined,{id:target,add:name==='dotallow'});
+    if(p) ctx.waitUntil(commandReply(env,m,`白名单已${name==='dotallow'?'添加':'移除'}该成员。`,opts));
+    return ack();
+  }
+  const q=question(text,m.entities,username);
+  if(!validText(q,2000)) return ack();
+  const policy=await getGroupPolicy(db,chat);
+  if(!policy||m.date<Math.floor(policy.updated_at/1000)||!allowed(policy,sender,inst.owner_chat_id)) return ack();
+  const thread=m.message_thread_id??null, topic=`group:${chat}:${thread??0}`;
+  const event= 'evt_tg_'+await sha256Hex([inst.bot_id,chat,updateId,m.message_id].join(':'));
+  // Atomically bind the question to its route and current policy generation. No private fields or group history copied.
+  await db.batch([
+    db.prepare(`INSERT INTO messages(event_id,update_id,message_id,topic_key,thread_id,message_type,message_date,received_at,text) SELECT ?,?,?,?,?, 'group_text',?,?,? WHERE EXISTS(SELECT 1 FROM group_policies WHERE chat_id=? AND revision=? AND mode!='off') ON CONFLICT(update_id) DO NOTHING`).bind(event,updateId,m.message_id,topic,thread,m.date,now,q,chat,policy.revision),
+    db.prepare(`INSERT OR IGNORE INTO group_questions(event_id,chat_id,sender_id,policy_revision) SELECT event_id,?,?,? FROM messages WHERE event_id=? AND message_type='group_text' AND topic_key=?`).bind(chat,sender,policy.revision,event,topic),
+  ]);
+  const sub=await getSubscription(db);
+  if(sub?.state!=='active'||sub.expires_at<=now||sub.user_id!==inst.owner_user_id) return ack();
+  // Reuse the same signed callback and durable per-topic delivery lease as private messages.
+  for(let i=0;i<4;i++) {
+    const head=await claimNextForTopic(db,topic,crypto.randomUUID(),(opts.now??Date.now)(),30000);
+    if(!head) break;
+    const result=await deliverMessageEvent(db,head,sub,{...opts,allowInlineRetry:true});
+    if(result.shouldReturn503) return new Response(null,{status:503,headers:{'Retry-After':String(Math.max(1,Math.min(60,Math.ceil((result.retryAfterMs??1000)/1000))))}});
+    if(!['delivered','already_read'].includes(result.outcome)) break;
+  }
+  return ack();
+}
+async function getQuestion(env:Env,id:string) {
+  const msg=await getMessageByEventId(env.DB,id); requireValid(msg,'group_question_not_found');
+  const route=await authorizedGroupRoute(env.DB,msg); requireValid(route,'group_question_not_allowed');
+  const inst=await getInstallation(env.DB); requireValid(inst?.bot_id===botIdFromToken(env.TELEGRAM_BOT_TOKEN),'bot_identity_changed');
+  return {msg,route};
+}
+export async function readGroupQuestion(env:Env,id:string) {
+  const {msg}=await getQuestion(env,id);
+  if(await markMessageRead(env.DB,id,Date.now())) await groupResponseStatus(env,id,'begin').catch(()=>{});
+  return {ok:true,scope:'group_public',event_id:id,text:msg.text};
+}
+export async function replyGroupQuestion(env:Env,id:string,text:string,opts:Options={}) {
+  requireValid(validText(text,4000),'invalid_text');
+  const {msg,route}=await getQuestion(env,id);
+  const hash=await sha256Hex(JSON.stringify({kind:'group_reply',eventId:id,text}));
+  return sendOnce(env.DB,{kind:'reply',key:id,hash,chat:route.chat_id,thread:msg.thread_id,topicKey:msg.topic_key,msg},async()=>{
+    const current=await authorizedGroupRoute(env.DB,msg); requireValid(current,'group_question_not_allowed');
+    return callTelegramApi(env.TELEGRAM_BOT_TOKEN,'sendMessage',{...destination(route.chat_id,msg.thread_id),text,reply_parameters:{message_id:msg.message_id,allow_sending_without_reply:false}},opts);
+  },opts);
+}
+
+export async function groupResponseStatus(env:Env,id:string,action:'begin'|'keep'|'end') {
+  const {msg,route}=await getQuestion(env,id);
+  return updateResponseStatusForRoute(env.DB,env.TELEGRAM_BOT_TOKEN,route.chat_id,msg,action,{kind:'typing',timeoutMs:2000});
+}

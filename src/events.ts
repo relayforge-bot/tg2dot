@@ -1,3 +1,4 @@
+import { authorizedGroupRoute, isGroupMessage } from './group-policy.ts';
 import {
   base64ToBytes, bytesToBase64, claimPendingTopics, closeSubscription, constantTimeEqual,
   getInstallation, getMessageByEventId, getSubscription, randomHex, settleDelivery,
@@ -246,6 +247,7 @@ export async function deliverMessageEvent(db: D1Database, msg: MessageRow, sub: 
     if (!head || head.delivery_claim_holder !== holder || (head.delivery_claim_until ?? 0) <= now()) {
       return result('failed', 'claim_lost');
     }
+    if (isGroupMessage(msg) && !await authorizedGroupRoute(db,msg)) return finish(result('delivered','group_revoked'));
     if (!active(current, now()) || current.sub_id !== sub.sub_id || current.generation !== sub.generation ||
       current.user_id !== sub.user_id) {
       return finish(result('transient_retry', 'subscription_changed', 1000));

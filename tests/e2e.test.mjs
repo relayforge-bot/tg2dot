@@ -25,7 +25,7 @@ test('anonymous discovery and HEAD work without schema; secret and CSRF guards p
   const legacy = { 'mcp-protocol-version': '2025-03-26' };
   const catalog = await (await b.rpc('tools/list', {}, null, legacy)).json();
   assert.equal(catalog.result.resultType, undefined);
-  assert.equal(catalog.result.tools.length, 9);
+  assert.equal(catalog.result.tools.length, 12);
   const meta = { _meta: { 'io.modelcontextprotocol/protocolVersion': modern } };
   assert.equal((await (await b.rpc('ping', meta, null, legacy)).json()).result.resultType, 'complete');
   const notification = await b.fetch('/mcp', { method: 'POST', headers: { 'content-type': 'application/json' },

@@ -1,0 +1,68 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { bridge, ok, message, sent } from './bridge.mjs';
+
+function group(update, chat, user, text, extra={}) {
+  const tag='@bridge_bot', index=text.indexOf(tag);
+  return message(update,{chat:{type:'supergroup',id:chat},from:{id:user,is_bot:false},text,
+    ...(index>=0 && !text.startsWith('/') ? {entities:[{type:'mention',offset:index,length:tag.length}]}:{}),...extra});
+}
+async function setup(t) {
+  const b=await bridge(t); await b.run("UPDATE installation SET bot_username='bridge_bot', webhook_active=1 WHERE id=1");
+  b.handlers.sendMessage=({body})=>ok(sent({chat:{id:body.chat_id},message_thread_id:body.message_thread_id}));
+  await b.subscribe(); return b;
+}
+const events=b=>b.by('event').map(x=>x.body);
+const mode=(b,i,g,m,u=42)=>b.webhook(group(i,g,u,`/dotmode@bridge_bot ${m}`));
+const ask=(b,i,g,u,extra={})=>b.webhook(group(i,g,u,'@bridge_bot What is photosynthesis?',extra));
+
+test('groups are off by default and only the paired owner opts a group in',async t=>{
+  const b=await setup(t); await ask(b,10,-1001,42); await mode(b,11,-1001,'public',77); await ask(b,12,-1001,77);
+  assert.equal(events(b).length,0);
+  await mode(b,13,-1001,'public'); await ask(b,14,-1001,77); await ask(b,15,-1002,77);
+  assert.equal(events(b).length,1); assert.equal(events(b)[0].data.type,'group_text');
+});
+test('four modes are per-group, nonmentions and bot or forwarded content are ignored',async t=>{
+  const b=await setup(t); await mode(b,20,-1001,'owner'); await ask(b,21,-1001,77); await ask(b,22,-1001,42);
+  await mode(b,23,-1002,'allowlist'); await ask(b,24,-1002,77);
+  await b.webhook(group(25,-1002,42,'/dotallow@bridge_bot 77')); await ask(b,26,-1002,77);
+  await b.webhook(group(27,-1002,42,'/dotdeny@bridge_bot 77')); await ask(b,28,-1002,77);
+  await mode(b,29,-1001,'public'); await b.webhook(group(30,-1001,77,'ordinary message'));
+  await ask(b,31,-1001,77,{from:{id:77,is_bot:true}}); await ask(b,32,-1001,77,{forward_origin:{type:'user'}});
+  await b.webhook(group(33,-1001,77,'/ask@bridge_bot Explain gravity.'));
+  await mode(b,34,-1001,'off'); await ask(b,35,-1001,77);
+  assert.equal(events(b).length,3);
+});
+test('group questions use group-only read and idempotent exact reply routing',async t=>{
+  const b=await setup(t); await mode(b,40,-1001,'public'); await ask(b,41,-1001,77,{message_thread_id:9});
+  const id=events(b)[0].eventId; const q=await b.tool('telegram_read_group_question',{event_id:id});
+  assert.equal(q.ok,true); assert.equal(q.scope,'group_public'); assert.equal(q.text,'What is photosynthesis?');
+  assert.equal(Object.hasOwn(q,'reply_to'),false); assert.equal(Object.hasOwn(q,'attachments'),false);
+  assert.equal((await b.tool('telegram_read_message',{event_id:id})).ok,false);
+  assert.equal((await b.tool('telegram_reply',{event_id:id,action:'send',text:'private'})).ok,false);
+  assert.equal((await b.tool('telegram_request_approval',{event_id:id,action:'request',description:'change'})).ok,false);
+  const before=b.by('sendMessage').length;
+  const args={event_id:id,text:'Plants convert light into chemical energy.'};
+  assert.equal((await b.tool('telegram_reply_group_question',args)).ok,true);
+  assert.equal((await b.tool('telegram_reply_group_question',args)).ok,true);
+  assert.equal(b.by('sendMessage').length,before+1);
+  const reply=b.by('sendMessage').at(-1).body;
+  assert.equal(reply.chat_id,-1001);assert.equal(reply.message_thread_id,9);assert.equal(reply.reply_parameters.message_id,41);
+  await b.seed('private');assert.equal((await b.tool('telegram_read_group_question',{event_id:'private'})).ok,false);
+  assert.equal((await b.tool('telegram_reply_group_question',{event_id:'private',text:'public'})).ok,false);
+});
+test('policy revocation fences an already accepted group question before reading or replying',async t=>{
+  const b=await setup(t); await mode(b,50,-1001,'public'); await ask(b,51,-1001,77);
+  const id=events(b)[0].eventId; await mode(b,52,-1001,'off');
+  assert.equal((await b.tool('telegram_read_group_question',{event_id:id})).ok,false);
+  assert.equal((await b.tool('telegram_reply_group_question',{event_id:id,text:'answer'})).ok,false);
+});
+
+test('reading a group question emits typing only in its original group and thread',async t=>{
+  const b=await setup(t); await mode(b,60,-1001,'public'); await ask(b,61,-1001,77,{message_thread_id:9});
+  const id=events(b)[0].eventId;
+  assert.equal((await b.tool('telegram_read_group_question',{event_id:id})).ok,true);
+  const calls=b.by('sendChatAction'); assert.equal(calls.length,1);
+  assert.deepEqual(calls[0].body,{chat_id:-1001,message_thread_id:9,action:'typing'});
+  await b.tool('telegram_read_group_question',{event_id:id}); assert.equal(b.by('sendChatAction').length,1);
+});

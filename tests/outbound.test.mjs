@@ -217,3 +217,11 @@ test('closed topics reject outbound operations before reservation while preservi
   assert.equal(edited.status, 'sent');
   assert.equal(b.by('editMessageText').length, 1);
 });
+
+test('first read emits typing in the private topic once and duplicate reads do not renew it',async t=>{
+  const b=await bridge(t); await b.seed('e',8);
+  assert.equal((await b.tool('telegram_read_message',{event_id:'e'})).ok,true);
+  assert.equal(b.by('sendChatAction').length,1);
+  assert.deepEqual(b.by('sendChatAction')[0].body,{chat_id:42,message_thread_id:8,action:'typing'});
+  await b.tool('telegram_read_message',{event_id:'e'}); assert.equal(b.by('sendChatAction').length,1);
+});

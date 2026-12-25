@@ -1,3 +1,4 @@
+import { handleGroupUpdate } from './groups.ts';
 import {
   claimNextForTopic, consumePairingToken, decideApproval, getApproval, getInstallation, getQueueSummary,
   getSubscription, getTopic, insertMessage, listTopics, recordCommandAttempt, setTopicBrief, sha256Hex,
@@ -284,6 +285,7 @@ export async function handleTelegramWebhook(request: Request, env: Env, ctx: Exe
   if (!Number.isSafeInteger(update?.update_id) || update.update_id < 0 || update.edited_message) return ack();
   const { message: m, update_id: id } = update;
   const db = env.DB, bot = botIdFromToken(token), nowMs = (opts.now ?? Date.now)();
+  if (m && ['group', 'supergroup'].includes(m.chat?.type)) return handleGroupUpdate(env, ctx, m, id, opts);
   if (m && ((m.text != null && typeof m.text !== 'string') || m.chat?.type !== 'private' ||
     !Number.isSafeInteger(m.chat.id) || m.chat.id <= 0 ||
     m.from?.id !== m.chat.id || m.from.is_bot !== false || !Number.isSafeInteger(m.message_id) || m.message_id <= 0 ||

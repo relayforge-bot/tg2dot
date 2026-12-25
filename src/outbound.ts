@@ -180,6 +180,13 @@ interface ProgressOptions extends Options {
 export async function updateResponseStatus(db: D1Database, token: string, eventId: string,
   action: 'begin' | 'keep' | 'end', opts: ProgressOptions = {}) {
   const { chat, msg } = await ownerMessage(db, token, eventId);
+  return updateResponseStatusForRoute(db, token, chat, msg, action, opts);
+}
+
+// Call only with a server-validated immutable routing record; never accept route IDs from the model.
+export async function updateResponseStatusForRoute(db: D1Database, token: string, chat: number, msg: MessageRow,
+  action: 'begin' | 'keep' | 'end', opts: ProgressOptions = {}) {
+  const eventId = msg.event_id;
   if (action === 'end') {
     const reason = opts.reason ?? 'finished';
     requireValid(['finished', 'waiting'].includes(reason), 'invalid_reason');
