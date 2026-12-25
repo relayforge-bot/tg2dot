@@ -100,3 +100,27 @@ test('owner can use bare /dotcontext while foreign-bot and nonowner commands can
  assert.equal((await b.first('SELECT context_n FROM group_policies WHERE chat_id=-101')).context_n,0);
  assert.equal(ev(b).length,0);
 });
+test('first context enable emits one concise status, subsequent change emits one status',async t=>{
+ const b=await setup(t);await mode(b,400,-101,'public');
+ while(!b.by('sendMessage').length)await new Promise(r=>setTimeout(r,20));
+ let before=b.by('sendMessage').length;await ctx(b,401,-101,'50');
+ const wait=async n=>{const end=Date.now()+2000;while(b.by('sendMessage').length<n&&Date.now()<end)await new Promise(r=>setTimeout(r,20));};
+ await wait(before+1);await new Promise(r=>setTimeout(r,150));
+ const first=b.by('sendMessage').slice(before);
+ assert.equal(first.length,1);assert.match(first[0].body.text,/最多 50 条、10000 字符/);assert.doesNotMatch(first[0].body.text,/即将启用/);assert.ok(first[0].body.text.length<=120);
+ assert.match(first[0].body.text,/NVIDIA/);
+ before=b.by('sendMessage').length;await ctx(b,402,-101,'20');await wait(before+1);
+ assert.equal(b.by('sendMessage').length,before+1);assert.match(b.by('sendMessage').at(-1).body.text,/最多 20 条、10000 字符/);
+});
+test('group help is concise, owner-only, lists all shortcuts without waking Dot',async t=>{
+ const b=await setup(t);await mode(b,410,-101,'public');
+ while(!b.by('sendMessage').length)await new Promise(r=>setTimeout(r,20));
+ let before=b.by('sendMessage').length;
+ await send(b,411,-101,77,'/help');await send(b,412,-101,42,'/help@other_bot');
+ assert.equal(b.by('sendMessage').length,before);
+ await send(b,413,-101,42,'/help');
+ const end=Date.now()+2000;while(b.by('sendMessage').length===before&&Date.now()<end)await new Promise(r=>setTimeout(r,20));
+ assert.equal(b.by('sendMessage').length,before+1);const body=b.by('sendMessage').at(-1).body;
+ for(const cmd of ['dotmode','dotallow','dotdeny','dotstatus','dotcontext','help'])assert.ok(body.text.includes('/'+cmd));
+ assert.ok(body.text.length<350);assert.equal(ev(b).length,0);
+});

@@ -29,14 +29,24 @@ export async function handleGroupUpdate(env:Env,ctx:ExecutionContext,m:GroupMess
   const inst=await getInstallation(db);
   if(inst?.state!=='active'||!inst.owner_chat_id||inst.bot_id!==botIdFromToken(token)||!inst.bot_username||!inst.webhook_active) return ack();
   const username=inst.bot_username.toLowerCase(), text=m.text, sender=m.from.id, chat=m.chat.id;
-  const bareContext=text.match(/^\/(dotcontext)(?:\s+(.+?))?\s*$/i);
-  const cmd=text.match(/^\/(dotmode|dotallow|dotdeny|dotstatus|dotcontext)@([A-Za-z0-9_]+)(?:\s+(.+?))?\s*$/i)
+  const bareContext=text.match(/^\/(dotmode|dotallow|dotdeny|dotstatus|dotcontext|help)(?:\s+(.+?))?\s*$/i);
+  const cmd=text.match(/^\/(dotmode|dotallow|dotdeny|dotstatus|dotcontext|help)@([A-Za-z0-9_]+)(?:\s+(.+?))?\s*$/i)
     ?? (bareContext?[bareContext[0],bareContext[1],username,bareContext[2]]:null);
   if(cmd) {
     if(sender!==inst.owner_chat_id || cmd[2]!.toLowerCase()!==username) return ack();
     // Old commands held by Telegram should not re-enable group access after an outage.
     if(now-m.date*1000>300000||m.date*1000-now>60000) return ack();
     const name=cmd[1]!.toLowerCase(), arg=cmd[3]?.toLowerCase();
+    if(name==='help') {
+      ctx.waitUntil(commandReply(env,m,[
+        '/dotmode off|owner|allowlist|public — 群权限',
+        '/dotallow [ID] — 添加白名单（可回复消息）',
+        '/dotdeny [ID] — 移除白名单（可回复消息）',
+        '/dotstatus — 当前群设置',
+        '/dotcontext N — 最近 0～999 条；0 关闭',
+        '/help — 命令说明',
+      ].join('\n'),opts));return ack();
+    }
     if(name==='dotstatus') { const p=await getGroupPolicy(db,chat);ctx.waitUntil(commandReply(env,m,`群聊模式：${p?.mode??'off'}；历史上下文：${p?.context_n??0} 条。`,opts));return ack(); }
     if(name==='dotcontext') {
       const p=await getGroupPolicy(db,chat);
@@ -47,8 +57,12 @@ export async function handleGroupUpdate(env:Env,ctx:ExecutionContext,m:GroupMess
       if(!p||p.mode==='off'){say('请先启用群聊模式。');return ack();}
       if(n>0&&p.context_n===0){
         if(p.last_command_message_id>=m.message_id)return ack();
-        // Do not begin recording if the group notice fails to send.
-        try{await callTelegramApi(env.TELEGRAM_BOT_TOKEN,'sendMessage',{...destination(chat,m.message_thread_id??null),text:'群聊上下文试验即将启用：普通文字会保存在桥接数据库，仅被 @ 时读取最近消息；超过500字符的历史消息可能发送给 NVIDIA 免费试用模型（可能记录输入和输出）摘要。群主已确认取得授权。不同话题隔离，关闭即清空缓存。'},opts);}catch{return ack();}
+        // A single concise status is also the visible data-processing notice.
+        // Do not begin recording if delivery fails.
+        const status='历史上下文：最多 '+n+' 条、10000 字符。文字缓存；长消息可能交 NVIDIA 试用摘要（可能记录输入输出）。';
+        try{await callTelegramApi(env.TELEGRAM_BOT_TOKEN,'sendMessage',{...destination(chat,m.message_thread_id??null),text:status,reply_parameters:{message_id:m.message_id,allow_sending_without_reply:false}},opts);}catch{return ack();}
+        if(!await configureContext(env,chat,sender,m.message_id,n))say('设置未生效，群配置已变化。');
+        return ack();
       }
       if(await configureContext(env,chat,sender,m.message_id,n))say(n===0?'历史上下文已关闭，缓存已清空。':'历史上下文：最多 '+n+' 条、10000 字符。');
       return ack();
@@ -165,6 +179,7 @@ const managementCommands=[
   {command:'dotdeny',description:'移除白名单成员（回复其消息或输入 ID）'},
   {command:'dotstatus',description:'查看当前群模式'},
   {command:'dotcontext',description:'查看或设置历史消息条数（0～999）'},
+  {command:'help',description:'查看快捷指令说明'},
 ];
 async function registerOwnerGroupMenu(env:Env,chat:number,opts:Options={}) {
   const inst=await getInstallation(env.DB);
