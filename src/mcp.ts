@@ -1,3 +1,4 @@
+import { decisionDiagnostic } from './decision-diagnostic.ts';
 import { contextStatus, nimDiagnostic } from './group-context.ts';
 import { readGroupQuestion, replyGroupQuestion, groupResponseStatus, claimGroupImage, sendGroupImage, registerOwnerGroupCommands } from './groups.ts';
 import {
@@ -66,6 +67,7 @@ const tools = [
   tool('bridge_setup', 'Bind privately, activate with an active subscription or rotate the same bot token.', {
     action: choice('bind_owner', 'activate', 'reinstall_webhook'), force_replace_webhook: boolean,
   }, ['action']),
+  tool('bridge_test_decisions','Owner-only synthetic comparison of three decision models. Each batch 0–3 runs four fixed test cases; never reads group data or triggers replies.',{batch:integer},['batch']),
   tool('bridge_test_nim','Owner-only fixed synthetic text diagnostic for free NIM summarization; never reads group data.',{},[]),
   tool('bridge_status', 'Inspect bridge, queue, topics, reply latency and optional operation status.', {
     ...event, notification_key: string, approval_id: string, check_telegram: boolean,
@@ -270,6 +272,7 @@ async function callTool(request: Request, env: Env, ctx: ExecutionContext, userI
   if (name === 'bridge_setup') return toolResult(await setup(env, userId, args as unknown as Setup, request));
   if (name === 'telegram_register_owner_group_commands') return toolResult(await registerOwnerGroupCommands(env));
   if (name === 'bridge_status') return toolResult(await bridgeStatus(env, inst!, args));
+  if (name === 'bridge_test_decisions') return toolResult(await decisionDiagnostic(env,args.batch as number));
   if (name === 'bridge_test_nim') return toolResult(await nimDiagnostic(env));
   const token = env.TELEGRAM_BOT_TOKEN, id = args.event_id as string;
   switch (name) {

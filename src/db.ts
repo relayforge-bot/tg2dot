@@ -2,6 +2,7 @@ export interface Env {
   DB: D1Database;
   TELEGRAM_BOT_TOKEN: string;
   NVIDIA_NIM_API_KEY?: string;
+  TYPESAFE_API_KEY?: string;
 }
 
 export type InstallationState = 'unbound' | 'bound_private' | 'activating' | 'awaiting_start' | 'active';

@@ -58,8 +58,8 @@ const list = await rpc('tools/list');
 assert.equal(list.resultType, 'complete');
 assert.equal(list.ttlMs, 0);
 assert.equal(list.cacheScope, 'private');
-assert.equal(list.tools.length, 16);
-assert.equal(new Set(list.tools.map(t => t.name)).size, 16);
+assert.equal(list.tools.length, 17);
+assert.equal(new Set(list.tools.map(t => t.name)).size, 17);
 function inspect(schema) {
   if (!schema || typeof schema !== 'object') return;
   for (const key of Object.keys(schema.properties ?? {})) {

@@ -26,13 +26,17 @@ export const callback = (data, extra = {}) => ({
   }), ...extra },
 });
 
-export async function bridge(t, { active = true, migrate = true, initialToken = token, nimKey = 'test-nim-key' } = {}) {
+export async function bridge(t, { active = true, migrate = true, initialToken = token, nimKey = 'test-nim-key', typesafeKey = 'test-typesafe-key' } = {}) {
   const calls = [], handlers = {}, threads = new Map();
   const state = { bot: 123, webhook: '' };
   const by = method => calls.filter(c => c.method === method);
   async function handler(req) {
     const url = new URL(req.url);
     const hook = req.url === delivery.delivery.url;
+    if((url.hostname==='integrate.api.nvidia.com' && ['/v1/systemone','/v1/decisions'].includes(url.pathname)) || url.hostname==='api.typesafe.ai') {
+      const call={method:'decision',body:await req.json(),headers:req.headers,url:req.url};calls.push(call);
+      return handlers.decision?handlers.decision(call):Response.json({answers:{reply:{type:'noul',noul:.5}}});
+    }
     if(url.hostname==='integrate.api.nvidia.com') {
       const call={method:'nim',body:await req.json(),headers:req.headers};calls.push(call);
       return handlers.nim?handlers.nim(call):Response.json({choices:[{message:{content:'摘要：活动在周日下午两点举行。'}}]});
@@ -66,7 +70,7 @@ export async function bridge(t, { active = true, migrate = true, initialToken = 
     workers: [{ config: {
       name: 'bridge', compatibilityDate: '2026-09-01', compatibilityFlags: ['global_fetch_strictly_public'],
       manifest: { mainModule: 'index.js', modules: { 'index.js': { type: 'esm', contents } } },
-      env: { DB: { type: 'd1', id: 'DB' }, ...(value && { TELEGRAM_BOT_TOKEN: { type: 'text', value } }), ...(nimKey && { NVIDIA_NIM_API_KEY:{type:'text',value:nimKey} }) },
+      env: { DB: { type: 'd1', id: 'DB' }, ...(value && { TELEGRAM_BOT_TOKEN: { type: 'text', value } }), ...(nimKey && { NVIDIA_NIM_API_KEY:{type:'text',value:nimKey} }), ...(typesafeKey && { TYPESAFE_API_KEY:{type:'text',value:typesafeKey} }) },
     }, dev: { outboundService: { type: 'fetcher', handler } } }],
   });
   const mf = new Miniflare(config(initialToken));
