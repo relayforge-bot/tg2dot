@@ -10,6 +10,7 @@ import { botIdFromToken, callTelegramApi, TelegramApiError } from './telegram.ts
 type Actor={id:number;is_bot:boolean};
 interface GroupMessage { message_id:number;date:number;chat:{id:number;type:string};from?:Actor; text?:string;entities?:{type:string;offset:number;length:number}[];message_thread_id?:number;reply_to_message?:{from?:Actor;chat?:{id:number};message_id?:number;message_thread_id?:number} }
 const ack=()=>new Response(null,{status:200});
+const intentLabel=(mode:IntentMode|undefined)=>mode==='test'?'on':mode==='on'?'production':'off';
 const blockedKeys=['forward_origin','forward_date','forward_from','forward_from_chat','forward_sender_name','is_automatic_forward','external_reply','business_connection_id','edit_date','sender_chat','via_bot'];
 function human(a:Actor|undefined):a is Actor {return !!a && a.is_bot===false && Number.isSafeInteger(a.id)&&a.id>0;}
 function question(text:string, entities:GroupMessage['entities'], username:string) {
@@ -48,25 +49,26 @@ export async function handleGroupUpdate(env:Env,ctx:ExecutionContext,m:GroupMess
         '/dotdeny [ID] — 移除白名单（可回复消息）',
         '/dotstatus — 当前群设置',
         '/dotcontext N — 最近 0～999 条；0 关闭',
-        '/dotintent off|on|test — 自动判断；test 为内部测试后备',
+        '/dotintent on|off — 自动判断（内部测试）',
         '/help — 命令说明',
       ].join('\n'),opts));return ack();
     }
-    if(name==='dotstatus') { const p=await getGroupPolicy(db,chat);ctx.waitUntil(commandReply(env,m,`群聊模式：${p?.mode??'off'}；历史上下文：${p?.context_n??0} 条；自动判断：${p?.intent_mode??'off'}。`,opts));return ack(); }
+    if(name==='dotstatus') { const p=await getGroupPolicy(db,chat);ctx.waitUntil(commandReply(env,m,`群聊模式：${p?.mode??'off'}；历史上下文：${p?.context_n??0} 条；自动判断：${intentLabel(p?.intent_mode)}。`,opts));return ack(); }
     if(name==='dotintent') {
       const p=await getGroupPolicy(db,chat);
       const say=(v:string)=>ctx.waitUntil(commandReply(env,m,v,opts));
-      if(!arg){say('自动判断：'+(p?.intent_mode??'off')+'。用法：/dotintent off|on|test（test 仅内部研究测试）。');return ack();}
-      if(!['off','on','test'].includes(arg)){say('用法：/dotintent off|on|test');return ack();}
+      if(!arg){say('自动判断：'+intentLabel(p?.intent_mode)+'。用法：/dotintent on|off（内部研究测试）。');return ack();}
+      if(!['off','on','test','production'].includes(arg)){say('用法：/dotintent on|off');return ack();}
+      const next:IntentMode=arg==='off'?'off':arg==='production'?'on':'test';
       if(!p||p.mode==='off'){say('请先启用群聊模式。');return ack();}
       if(p.last_command_message_id>=m.message_id)return ack();
-      if(arg!=='off'&&p.intent_mode!==arg){
-        const notice=arg==='test'?'自动判断（内部测试）：Jev → NIM Perplexity。仅经同意的测试群；当前消息及允许的历史会发送至模型，NIM 可能记录输入输出。':'自动判断：Jev；仅发送当前消息及允许的历史，启用表示已告知并取得成员同意。';
+      if(next!=='off'&&p.intent_mode!==next){
+        const notice=next==='test'?'自动判断：on（内部测试，Jev → NIM Perplexity）。仅经同意的测试群；当前消息及允许的历史会发送至模型，NIM 可能记录输入输出。':'自动判断：Jev；仅发送当前消息及允许的历史，启用表示已告知并取得成员同意。';
         try{await callTelegramApi(env.TELEGRAM_BOT_TOKEN,'sendMessage',{...destination(chat,m.message_thread_id??null),text:notice,reply_parameters:{message_id:m.message_id,allow_sending_without_reply:false}},opts);}catch{return ack();}
-        if(!await configureIntent(env,chat,sender,m.message_id,arg as IntentMode))say('设置未生效，群配置已变化。');
+        if(!await configureIntent(env,chat,sender,m.message_id,next))say('设置未生效，群配置已变化。');
         return ack();
       }
-      if(await configureIntent(env,chat,sender,m.message_id,arg as IntentMode))say('自动判断：'+arg+'。');
+      if(await configureIntent(env,chat,sender,m.message_id,next))say('自动判断：'+intentLabel(next)+'。');
       return ack();
     }
     if(name==='dotcontext') {
@@ -214,7 +216,7 @@ const managementCommands=[
   {command:'dotdeny',description:'移除白名单成员（回复其消息或输入 ID）'},
   {command:'dotstatus',description:'查看当前群模式'},
   {command:'dotcontext',description:'查看或设置历史消息条数（0～999）'},
-  {command:'dotintent',description:'自动判断：off / on / test'},
+  {command:'dotintent',description:'自动判断：on / off（内部测试）'},
   {command:'help',description:'查看快捷指令说明'},
 ];
 async function registerOwnerGroupMenu(env:Env,chat:number,opts:Options={}) {

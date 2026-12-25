@@ -68,10 +68,10 @@ test('critical alerts immediately even fallback works, 12 exhausted decisions al
 test('public production cannot call trial fallback; denied permission, failed notice and disabled group never classify',async t=>{
  const b=await setup(t);await send(b,90,-107,42,'/dotmode public');await send(b,91,-107,77,'/dotintent test');
  await send(b,92,-107,77,'message');assert.equal(b.by('decision').length,0);
- b.handlers.sendMessage=()=>error(403);await send(b,93,-107,42,'/dotintent on');await send(b,94,-107,77,'message');
+ b.handlers.sendMessage=()=>error(403);await send(b,93,-107,42,'/dotintent production');await send(b,94,-107,77,'message');
  assert.equal(b.by('decision').length,0);
  b.handlers.sendMessage=({body})=>ok(sent({chat:{id:body.chat_id},message_thread_id:body.message_thread_id}));
- await send(b,95,-107,42,'/dotintent on');b.handlers.decision=()=>error(503);
+ await send(b,95,-107,42,'/dotintent production');b.handlers.decision=()=>error(503);
  await send(b,96,-107,77,'question');assert.equal(b.by('decision').length,1);assert.equal(ev(b).length,0);
  await send(b,97,-107,42,'/dotmode off');await send(b,98,-107,77,'question');assert.equal(b.by('decision').length,1);
 });
@@ -96,4 +96,13 @@ test('credential failures alert per provider episode, after recovery later key f
  b.handlers.decision=()=>score(.1);await send(b,114,-109,42,'recovered');
  b.handlers.decision=x=>x.body.model.startsWith('jev')?error(401):score(.1);
  await send(b,115,-109,42,'question');await wait(()=>alerts(b).length===2);
+});
+test('on is the simple internal testing command with Perplexity fallback and off disables it',async t=>{
+ const b=await setup(t);await send(b,120,-110,42,'/dotmode public');
+ await send(b,121,-110,42,'/dotintent on');
+ b.handlers.decision=x=>x.body.model.startsWith('jev')?error(503):score(.98);
+ await send(b,122,-110,77,'dot，帮我查一个词');assert.equal(ev(b).length,1);
+ assert.deepEqual(b.by('decision').map(x=>x.body.model),['jev-1.16.0','perplexity-ai/pplx-decider-v1.3']);
+ await send(b,123,-110,42,'/dotstatus');await wait(()=>b.by('sendMessage').some(x=>x.body.text.includes('自动判断：on')));
+ await send(b,124,-110,42,'/dotintent off');await send(b,125,-110,77,'dot 再查一个');assert.equal(b.by('decision').length,2);
 });
