@@ -12,7 +12,7 @@
 Duplicate webhook delivery; delayed old messages; same chat different topic; disable while read in flight; huge messages and bad/unavailable NIM; no group data in owner notification.
 
 ### Task 1: D1 & controls
-- [ ] Add failing integration cases for default off, nonowner/invalid N, first enable confirmation, no wake, topic isolation, duplicate, disable/re-enable.
+- [ ] Add failing integration cases for default off, nonowner/invalid N, first enable notice and owner authorization, no wake, topic isolation, duplicate, disable/re-enable.
 - [ ] Add migration 0003 and policy update/clear fences; command/menu, ordinary write path, history read.
 - [ ] Verify new and existing group tests.
 ### Task 2: bounded context and NIM

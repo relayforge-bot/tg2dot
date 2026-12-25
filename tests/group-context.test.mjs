@@ -13,14 +13,14 @@ async function setup(t){
  await b.subscribe();return b;
 }
 const read=(b,id)=>b.tool('telegram_read_group_question',{event_id:id});
-test('context defaults off; first enable requires owner confirmation; plain text does not wake Dot',async t=>{
+test('context defaults off; only owner can enable; plain text does not wake Dot',async t=>{
  const b=await setup(t);await mode(b,10,-101,'public');
  await send(b,11,-101,77,'before');
- await ctx(b,12,-101,'10 confirm',77);await ctx(b,13,-101,'1000');await ctx(b,14,-101,'10');
+ await ctx(b,12,-101,'10 confirm',77);await ctx(b,13,-101,'1000');await ctx(b,14,-101,'nope');
  await send(b,15,-101,77,'not enabled');
  assert.equal((await b.first('SELECT context_n FROM group_policies WHERE chat_id=-101')).context_n,0);
  assert.equal((await b.first('SELECT count(*) c FROM group_history')).c,0);
- await ctx(b,16,-101,'10 confirm');await send(b,17,-101,77,'first');await send(b,17,-101,77,'first');
+ await ctx(b,16,-101,'10');await send(b,17,-101,77,'first');await send(b,17,-101,77,'first');
  assert.equal(ev(b).length,0);assert.equal(b.by('nim').length,0);
  assert.equal((await b.first('SELECT count(*) c FROM group_history')).c,1);
  await send(b,18,-101,77,'@bridge_bot hello');
@@ -85,4 +85,18 @@ test('failed group notice does not enable recording',async t=>{
  await ctx(b,201,-101,'10 confirm');await send(b,202,-101,77,'unconsented');
  assert.equal((await b.first('SELECT context_n FROM group_policies WHERE chat_id=-101')).context_n,0);
  assert.equal((await b.first('SELECT count(*) c FROM group_history')).c,0);
+});
+test('owner can use bare /dotcontext while foreign-bot and nonowner commands cannot change it',async t=>{
+ const b=await setup(t);await mode(b,300,-101,'public');
+ await send(b,301,-101,77,'/dotcontext 50 confirm');
+ await send(b,302,-101,42,'/dotcontext@other_bot 50 confirm');
+ await send(b,303,-101,42,'/dotcontext 1000');
+ assert.equal((await b.first('SELECT context_n FROM group_policies WHERE chat_id=-101')).context_n,0);
+ await send(b,304,-101,42,'/dotcontext 50');
+ assert.equal((await b.first('SELECT context_n FROM group_policies WHERE chat_id=-101')).context_n,50);
+ await send(b,305,-101,42,'/dotcontext 25');
+ assert.equal((await b.first('SELECT context_n FROM group_policies WHERE chat_id=-101')).context_n,25);
+ await send(b,306,-101,42,'/dotcontext 0');
+ assert.equal((await b.first('SELECT context_n FROM group_policies WHERE chat_id=-101')).context_n,0);
+ assert.equal(ev(b).length,0);
 });

@@ -29,7 +29,9 @@ export async function handleGroupUpdate(env:Env,ctx:ExecutionContext,m:GroupMess
   const inst=await getInstallation(db);
   if(inst?.state!=='active'||!inst.owner_chat_id||inst.bot_id!==botIdFromToken(token)||!inst.bot_username||!inst.webhook_active) return ack();
   const username=inst.bot_username.toLowerCase(), text=m.text, sender=m.from.id, chat=m.chat.id;
-  const cmd=text.match(/^\/(dotmode|dotallow|dotdeny|dotstatus|dotcontext)@([A-Za-z0-9_]+)(?:\s+(.+?))?\s*$/i);
+  const bareContext=text.match(/^\/(dotcontext)(?:\s+(.+?))?\s*$/i);
+  const cmd=text.match(/^\/(dotmode|dotallow|dotdeny|dotstatus|dotcontext)@([A-Za-z0-9_]+)(?:\s+(.+?))?\s*$/i)
+    ?? (bareContext?[bareContext[0],bareContext[1],username,bareContext[2]]:null);
   if(cmd) {
     if(sender!==inst.owner_chat_id || cmd[2]!.toLowerCase()!==username) return ack();
     // Old commands held by Telegram should not re-enable group access after an outage.
@@ -39,11 +41,10 @@ export async function handleGroupUpdate(env:Env,ctx:ExecutionContext,m:GroupMess
     if(name==='dotcontext') {
       const p=await getGroupPolicy(db,chat);
       const say=(v:string)=>ctx.waitUntil(commandReply(env,m,v,opts));
-      if(!arg){say('历史上下文：'+(p?.context_n??0)+' 条。设置：/dotcontext@'+username+' 0~999。首次启用须追加 confirm，表示已告知群员并取得记录及 NVIDIA 免费原型摘要的授权。');return ack();}
+      if(!arg){say('历史上下文：'+(p?.context_n??0)+' 条。设置：/dotcontext 0~999。首次设置非零值表示已告知群员并取得记录及 NVIDIA 免费原型摘要的授权。');return ack();}
       const a=arg.match(/^(\d+)(?:\s+(confirm))?$/), n=a?Number(a[1]):-1;
       if(!Number.isSafeInteger(n)||n<0||n>MAX_HISTORY_MESSAGES){say('已达到限制或参数无效：请输入 0～999。');return ack();}
       if(!p||p.mode==='off'){say('请先启用群聊模式。');return ack();}
-      if(n>0&&p.context_n===0&&a?.[2]!=='confirm'){say('首次启用需先告知群成员、取得记录和 NVIDIA 试用摘要的授权，再输入 /dotcontext@'+username+' '+n+' confirm。');return ack();}
       if(n>0&&p.context_n===0){
         if(p.last_command_message_id>=m.message_id)return ack();
         // Do not begin recording if the group notice fails to send.
