@@ -79,7 +79,7 @@ test('compiled worker binds, verifies subscription, pins bot, pairs once and rot
   assert.equal(pinned.bot_id, 123);
   assert.equal(activate.state, 'awaiting_start');
   assert.deepEqual(b.by('setWebhook')[0].body, { url: origin + '/webhook', secret_token: secret(token),
-    allowed_updates: ['message', 'callback_query'], max_connections: 4, drop_pending_updates: false });
+    allowed_updates: ['message', 'callback_query', 'my_chat_member'], max_connections: 4, drop_pending_updates: false });
   assert.equal((await configure('reinstall_webhook')).error, 'activate_and_pair_first');
   const start = new URL(activate.pairing_url).searchParams.get('start');
   assert.match(start, /^[a-f0-9]{64}$/);
@@ -94,7 +94,7 @@ test('compiled worker binds, verifies subscription, pins bot, pairs once and rot
   }
   assert.equal(b.by('sendMessage').length, 0);
   await b.webhook(message(4, { text: '/start ' + 'x'.repeat(40) }));
-  const hint = { chat_id: 42, text: 'Откройте свежую ссылку подключения из Dot' };
+  const hint = { chat_id: 42, text: '请使用 Dot 的新配对链接。' };
   assert.deepEqual(b.by('sendMessage').map(c => c.body), [hint]);
   await b.run('UPDATE installation SET pairing_expires_at=1, last_command_at=0');
   await b.webhook(message(5, { text }));
@@ -263,7 +263,7 @@ test('private standalone /start hints only while awaiting pairing and never gran
   assert.equal(b.by('sendMessage').length, 0);
   const plain = start(++id, { message_thread_id: 8 });
   assert.equal((await b.webhook(plain)).status, 200);
-  const hint = 'Откройте свежую ссылку подключения из Dot';
+  const hint = '请使用 Dot 的新配对链接。';
   const replies = () => b.by('sendMessage').map(c => c.body);
   assert.deepEqual(replies(), [{ chat_id: 42, message_thread_id: 8, text: hint }]);
   await b.webhook(plain);

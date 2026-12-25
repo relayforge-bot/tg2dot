@@ -10,6 +10,42 @@ import { botIdFromToken, callTelegramApi, TelegramApiError } from './telegram.ts
 type Actor={id:number;is_bot:boolean};
 interface GroupMessage { message_id:number;date:number;chat:{id:number;type:string};from?:Actor; text?:string;entities?:{type:string;offset:number;length:number}[];message_thread_id?:number;reply_to_message?:{from?:Actor;chat?:{id:number};message_id?:number;message_thread_id?:number} }
 const ack=()=>new Response(null,{status:200});
+export interface GroupMembership {
+ chat:{id:number;type:string};from?:Actor;date:number;
+ old_chat_member?:{status:string;user?:Actor;is_member?:boolean};
+ new_chat_member?:{status:string;user?:Actor;is_member?:boolean};
+}
+const dataNotice='启用上下文或自动回复前，请征得群员同意。Jev/NIM 处理授权消息及历史；NIM 仅测试，可能留存。';
+const groupInitGuide='/dotmode owner|allowlist|public — 群权限\n/dotcontext N — 历史条数\n/dotintent on — 自动回复';
+const noticeSent=async(env:Env,chat:number)=>!!(await env.DB.prepare('SELECT notice_sent FROM group_onboarding WHERE chat_id=?').bind(chat).first<{notice_sent:number}>())?.notice_sent;
+const markNotice=async(env:Env,chat:number)=>env.DB.prepare('INSERT INTO group_onboarding(chat_id,notice_sent) VALUES(?,1) ON CONFLICT(chat_id) DO UPDATE SET notice_sent=1').bind(chat).run();
+async function initializeGroup(env:Env,chat:number,opts:Options,m?:GroupMessage) {
+ await env.DB.prepare("INSERT OR IGNORE INTO group_policies(chat_id,mode,last_command_message_id,updated_at) VALUES(?,'off',0,?)").bind(chat,(opts.now??Date.now)()).run();
+ const shown=await noticeSent(env,chat);
+ const text='初始化\n'+groupInitGuide+(shown?'':'\n'+dataNotice);
+ const route=destination(chat,m?.message_thread_id??null);
+ const reply=m?{reply_parameters:{message_id:m.message_id,allow_sending_without_reply:false}}:{};
+ try{await callTelegramApi(env.TELEGRAM_BOT_TOKEN,'sendMessage',{...route,text,...reply},opts);await markNotice(env,chat);}catch{}
+ await registerOwnerGroupMenu(env,chat,opts).catch(()=>{});
+}
+export async function handleGroupJoin(env:Env,ctx:ExecutionContext,u:GroupMembership,updateId:number,opts:Options={}){
+ const now=(opts.now??Date.now)(),chat=u?.chat?.id;
+ if(!['group','supergroup'].includes(u?.chat?.type)||!Number.isSafeInteger(chat)||chat>=0||!human(u.from)||
+   !Number.isSafeInteger(u.date)||u.date<=0||now-u.date*1000>300000||u.date*1000-now>60000)return ack();
+ const inst=await getInstallation(env.DB);
+ if(inst?.state!=='active'||!inst.webhook_active||inst.owner_chat_id!==u.from.id||inst.bot_id!==botIdFromToken(env.TELEGRAM_BOT_TOKEN))return ack();
+ const old=u.old_chat_member,next=u.new_chat_member;
+ if(!old||!next||old.user?.id!==inst.bot_id||next.user?.id!==inst.bot_id||old.user.is_bot!==true||next.user.is_bot!==true)return ack();
+ const absent=old.status==='left'||old.status==='kicked'||(old.status==='restricted'&&old.is_member===false);
+ const joined=next.status==='member'||next.status==='administrator'||(next.status==='restricted'&&next.is_member===true);
+ if(!absent||!joined)return ack();
+ const r=await env.DB.prepare(`INSERT INTO group_onboarding(chat_id,join_date,join_update_id,notice_sent) VALUES(?,?,?,0)
+ ON CONFLICT(chat_id) DO UPDATE SET join_date=excluded.join_date,join_update_id=excluded.join_update_id,notice_sent=0
+ WHERE excluded.join_date>join_date OR (excluded.join_date=join_date AND excluded.join_update_id>join_update_id)`).bind(chat,u.date,updateId).run();
+ if(r.meta.changes===1)ctx.waitUntil(initializeGroup(env,chat,opts).catch(()=>{}));
+ return ack();
+}
+
 const intentLabel=(mode:IntentMode|undefined)=>mode==='test'?'on':mode==='on'?'production':'off';
 const blockedKeys=['forward_origin','forward_date','forward_from','forward_from_chat','forward_sender_name','is_automatic_forward','external_reply','business_connection_id','edit_date','sender_chat','via_bot'];
 function human(a:Actor|undefined):a is Actor {return !!a && a.is_bot===false && Number.isSafeInteger(a.id)&&a.id>0;}
@@ -34,16 +70,18 @@ export async function handleGroupUpdate(env:Env,ctx:ExecutionContext,m:GroupMess
   const replied=m.reply_to_message;
   const directReply=!!(replied?.from?.is_bot===true&&replied.from.id===inst.bot_id&&replied.chat?.id===chat&&Number.isSafeInteger(replied.message_id)&&replied.message_id!>0&&(replied.message_thread_id??0)===(m.message_thread_id??0));
   if('quote' in m&&!directReply)return ack();
-  const bareContext=text.match(/^\/(dotmode|dotallow|dotdeny|dotstatus|dotcontext|dotintent|help)(?:\s+(.+?))?\s*$/i);
-  const cmd=text.match(/^\/(dotmode|dotallow|dotdeny|dotstatus|dotcontext|dotintent|help)@([A-Za-z0-9_]+)(?:\s+(.+?))?\s*$/i)
+  const bareContext=text.match(/^\/(dotmode|dotallow|dotdeny|dotstatus|dotcontext|dotintent|init|help)(?:\s+(.+?))?\s*$/i);
+  const cmd=text.match(/^\/(dotmode|dotallow|dotdeny|dotstatus|dotcontext|dotintent|init|help)@([A-Za-z0-9_]+)(?:\s+(.+?))?\s*$/i)
     ?? (bareContext?[bareContext[0],bareContext[1],username,bareContext[2]]:null);
   if(cmd) {
     if(sender!==inst.owner_chat_id || cmd[2]!.toLowerCase()!==username) return ack();
     // Old commands held by Telegram should not re-enable group access after an outage.
     if(now-m.date*1000>300000||m.date*1000-now>60000) return ack();
     const name=cmd[1]!.toLowerCase(), arg=cmd[3]?.toLowerCase();
+    if(name==='init'&&!arg){ctx.waitUntil(initializeGroup(env,chat,opts,m).catch(()=>{}));return ack();}
     if(name==='help') {
       ctx.waitUntil(commandReply(env,m,[
+        '/init — 初始化',
         '/dotmode off|owner|allowlist|public — 群权限',
         '/dotallow [ID] — 添加白名单',
         '/dotdeny [ID] — 移除白名单',
@@ -51,7 +89,6 @@ export async function handleGroupUpdate(env:Env,ctx:ExecutionContext,m:GroupMess
         '/dotcontext N — 最近 0～999 条；0 关闭',
         '/dotintent on|off — 自动回复',
         '/help — 命令说明',
-        '仅经群员同意启用自动回复。授权消息及历史交 Jev/NIM；NIM 仅测试，可能留存。',
       ].join('\n'),opts));return ack();
     }
     if(name==='dotstatus') { const p=await getGroupPolicy(db,chat);ctx.waitUntil(commandReply(env,m,`群聊模式：${p?.mode??'off'}；历史上下文：${p?.context_n??0} 条；自动判断：${intentLabel(p?.intent_mode)}。`,opts));return ack(); }
@@ -63,6 +100,7 @@ export async function handleGroupUpdate(env:Env,ctx:ExecutionContext,m:GroupMess
       const next:IntentMode=arg==='off'?'off':arg==='production'?'on':'test';
       if(!p||p.mode==='off'){say('请先启用群聊模式。');return ack();}
       if(p.last_command_message_id>=m.message_id)return ack();
+      if(next!=='off'&&!await noticeSent(env,chat)){say('请先 /init');return ack();}
       if(next!=='off'&&p.intent_mode!==next){
         const notice='自动回复：已开启';
         try{await callTelegramApi(env.TELEGRAM_BOT_TOKEN,'sendMessage',{...destination(chat,m.message_thread_id??null),text:notice,reply_parameters:{message_id:m.message_id,allow_sending_without_reply:false}},opts);}catch{return ack();}
@@ -75,15 +113,14 @@ export async function handleGroupUpdate(env:Env,ctx:ExecutionContext,m:GroupMess
     if(name==='dotcontext') {
       const p=await getGroupPolicy(db,chat);
       const say=(v:string)=>ctx.waitUntil(commandReply(env,m,v,opts));
-      if(!arg){say('历史上下文：'+(p?.context_n??0)+' 条。设置：/dotcontext 0~999。首次设置非零值表示已告知群员并取得记录及 NVIDIA 免费原型摘要的授权。');return ack();}
+      if(!arg){say('历史上下文：'+(p?.context_n??0)+' 条。用法：/dotcontext 0~999。');return ack();}
       const a=arg.match(/^(\d+)(?:\s+(confirm))?$/), n=a?Number(a[1]):-1;
       if(!Number.isSafeInteger(n)||n<0||n>MAX_HISTORY_MESSAGES){say('已达到限制或参数无效：请输入 0～999。');return ack();}
       if(!p||p.mode==='off'){say('请先启用群聊模式。');return ack();}
       if(n>0&&p.context_n===0){
         if(p.last_command_message_id>=m.message_id)return ack();
-        // A single concise status is also the visible data-processing notice.
-        // Do not begin recording if delivery fails.
-        const status='历史上下文：最多 '+n+' 条、10000 字符。长消息可能交 NVIDIA 试用摘要，内容可能留存。';
+        if(!await noticeSent(env,chat)){say('请先 /init');return ack();}
+        const status='历史上下文：最多 '+n+' 条、10000 字符。';
         try{await callTelegramApi(env.TELEGRAM_BOT_TOKEN,'sendMessage',{...destination(chat,m.message_thread_id??null),text:status,reply_parameters:{message_id:m.message_id,allow_sending_without_reply:false}},opts);}catch{return ack();}
         if(!await configureContext(env,chat,sender,m.message_id,n))say('设置未生效，群配置已变化。');
         return ack();
@@ -93,9 +130,15 @@ export async function handleGroupUpdate(env:Env,ctx:ExecutionContext,m:GroupMess
     }
     if(name==='dotmode') {
       if(!groupModes.includes(arg as GroupMode)) {ctx.waitUntil(commandReply(env,m,'用法：/dotmode@'+username+' off|owner|allowlist|public',opts));return ack();}
-      const prior=await getGroupPolicy(db,chat);
+      const shown=await noticeSent(env,chat);
       const p=await changeGroupPolicy(db,chat,sender,m.message_id,now,arg as GroupMode);
-      if(p) {ctx.waitUntil(commandReply(env,m,`群聊模式：${p.mode}。${(!prior||prior.mode==='off')&&p.mode!=='off'?'自动回复须经群员同意；授权消息及历史交 Jev/NIM，NIM 仅测试且可能留存。':''}`,opts));ctx.waitUntil(registerOwnerGroupMenu(env,chat,opts).catch(()=>{}));}
+      if(p) {
+        const status='群聊模式：'+p.mode;
+        if(!shown&&p.mode!=='off'){
+          try{await callTelegramApi(env.TELEGRAM_BOT_TOKEN,'sendMessage',{...destination(chat,m.message_thread_id??null),text:status+'\n'+dataNotice,reply_parameters:{message_id:m.message_id,allow_sending_without_reply:false}},opts);await markNotice(env,chat);}catch{}
+        }else ctx.waitUntil(commandReply(env,m,status,opts));
+        ctx.waitUntil(registerOwnerGroupMenu(env,chat,opts).catch(()=>{}));
+      }
       return ack();
     }
     const target=arg&&/^\d+$/.test(arg)?Number(arg):(!arg&&m.reply_to_message?.chat?.id===chat&&human(m.reply_to_message.from)?m.reply_to_message.from.id:null);
@@ -213,6 +256,7 @@ export async function sendGroupImage(env:Env,id:string,mime:unknown,data:string,
 }
 
 const managementCommands=[
+  {command:'init',description:'初始化'},
   {command:'dotmode',description:'群模式：off / owner / allowlist / public'},
   {command:'dotallow',description:'添加白名单成员'},
   {command:'dotdeny',description:'移除白名单成员'},

@@ -54,7 +54,7 @@ async function providerHealth(env:Env,ctx:ExecutionContext,provider:string,error
  const row=await env.DB.prepare(`INSERT INTO decision_provider_health(provider,critical_error,error_epoch) VALUES(?,?,1)
  ON CONFLICT(provider) DO UPDATE SET error_epoch=CASE WHEN critical_error IS NOT excluded.critical_error THEN error_epoch+1 ELSE error_epoch END,critical_error=excluded.critical_error
  RETURNING error_epoch`).bind(provider,critical).first<{error_epoch:number}>();
- if(row)alert(env,ctx,'decision-'+provider+'-'+critical+'-'+row.error_epoch,'决策模型 '+provider+'：'+(critical==='balance'?'余额不足':'Key 失效、缺失或无权限')+'，已尝试可用后备；请检查。',opts);
+ if(row)alert(env,ctx,'decision-'+provider+'-'+critical+'-'+row.error_epoch,'决策模型 '+provider+'：'+(critical==='balance'?'余额不足':'Key 失效、缺失或无权限')+'，请检查。',opts);
 }
 async function chainHealth(env:Env,ctx:ExecutionContext,ok:boolean,opts:Options){
  const r=await env.DB.prepare(`INSERT INTO decision_health(id,consecutive_failures,successful_jobs,failed_jobs,failure_epoch)
@@ -64,7 +64,7 @@ async function chainHealth(env:Env,ctx:ExecutionContext,ok:boolean,opts:Options)
  successful_jobs=successful_jobs+excluded.successful_jobs,failed_jobs=failed_jobs+excluded.failed_jobs
  RETURNING consecutive_failures,failure_epoch`).bind(ok?0:1,ok?1:0,ok?0:1,ok?0:1).first<{consecutive_failures:number;failure_epoch:number}>();
  if(r&&r.consecutive_failures>=FAILURE_LIMIT)
-  alert(env,ctx,'decision-chain-'+r.failure_epoch,'决策模型连续 12 次耗尽可用后备并失败，已静默跳过自动回复；@ 和直接回复不受影响。请检查服务状态。',opts);
+  alert(env,ctx,'decision-chain-'+r.failure_epoch,'决策模型连续失败 12 次，自动回复已跳过，@ 和直接回复正常。',opts);
 }
 export async function decideGroupIntent(env:Env,ctx:ExecutionContext,p:Policy,c:Candidate,owner:number,opts:Options):Promise<boolean>{
  if(p.intent_mode==='off'||p.intent_since>=c.id||!allowed(p,c.sender,owner))return false;

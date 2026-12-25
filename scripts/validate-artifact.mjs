@@ -15,6 +15,9 @@ const groupSnapshot = JSON.parse(await read('drizzle/meta/0001_snapshot.json'));
 const imageSnapshot = JSON.parse(await read('drizzle/meta/0002_snapshot.json'));
 const contextSnapshot = JSON.parse(await read('drizzle/meta/0003_snapshot.json'));
 const intentSnapshot = JSON.parse(await read('drizzle/meta/0004_snapshot.json'));
+const onboardingSnapshot=JSON.parse(await read('drizzle/meta/0005_snapshot.json'));
+assert.equal(onboardingSnapshot.prevId,intentSnapshot.id);
+assert.equal(journal.entries[5].tag,'0005_group_onboarding');
 assert.equal(intentSnapshot.prevId,contextSnapshot.id);
 assert.equal(journal.entries[4].tag,'0004_group_intent');
 assert.equal(contextSnapshot.prevId,imageSnapshot.id);
@@ -37,9 +40,10 @@ try {
   db.exec(await read('drizzle/0002_group_image_claim.sql'));
   db.exec(await read('drizzle/0003_group_context.sql'));
   db.exec(await read('drizzle/0004_group_intent.sql'));
-  for (const table of [...tables, 'group_policies','group_questions','group_history','nim_health','decision_attempts','decision_health','decision_provider_health']) {
+  db.exec(await read('drizzle/0005_group_onboarding.sql'));
+  for (const table of [...tables, 'group_policies','group_questions','group_history','nim_health','decision_attempts','decision_health','decision_provider_health','group_onboarding']) {
     const columns = db.prepare('PRAGMA table_info(' + table + ')').all().map(c => c.name);
-    assert.deepEqual(columns, Object.keys(intentSnapshot.tables[table].columns));
+    assert.deepEqual(columns, Object.keys(onboardingSnapshot.tables[table].columns));
   }
 } finally {
   db.close();

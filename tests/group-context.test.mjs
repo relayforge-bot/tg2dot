@@ -108,7 +108,7 @@ test('first context enable emits one concise status, subsequent change emits one
  await wait(before+1);await new Promise(r=>setTimeout(r,150));
  const first=b.by('sendMessage').slice(before);
  assert.equal(first.length,1);assert.match(first[0].body.text,/最多 50 条、10000 字符/);assert.doesNotMatch(first[0].body.text,/即将启用/);assert.ok(first[0].body.text.length<=120);
- assert.match(first[0].body.text,/NVIDIA/);
+ assert.equal(first[0].body.text,'历史上下文：最多 50 条、10000 字符。');
  before=b.by('sendMessage').length;await ctx(b,402,-101,'20');await wait(before+1);
  assert.equal(b.by('sendMessage').length,before+1);assert.match(b.by('sendMessage').at(-1).body.text,/最多 20 条、10000 字符/);
 });
@@ -121,6 +121,6 @@ test('group help is concise, owner-only, lists all shortcuts without waking Dot'
  await send(b,413,-101,42,'/help');
  const end=Date.now()+2000;while(b.by('sendMessage').length===before&&Date.now()<end)await new Promise(r=>setTimeout(r,20));
  assert.equal(b.by('sendMessage').length,before+1);const body=b.by('sendMessage').at(-1).body;
- for(const cmd of ['dotmode','dotallow','dotdeny','dotstatus','dotcontext','dotintent','help'])assert.ok(body.text.includes('/'+cmd));
+ for(const cmd of ['init','dotmode','dotallow','dotdeny','dotstatus','dotcontext','dotintent','help'])assert.ok(body.text.includes('/'+cmd));
  assert.ok(body.text.length<350);assert.equal(ev(b).length,0);
 });

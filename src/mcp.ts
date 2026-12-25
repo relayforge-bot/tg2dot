@@ -126,6 +126,7 @@ interface Setup {
 interface WebhookInfo {
   url: string;
   pending_update_count: number;
+  allowed_updates?: string[];
   last_error_date?: number;
   last_error_message?: string;
 }
@@ -173,7 +174,7 @@ async function setup(env: Env, userId: string, input: Setup, request: Request) {
     requireValid(pin.meta.changes === 1, 'activation_changed');
   }
   const enabled = await callTelegramApi(token, 'setWebhook', {
-    url: webhook_url, secret_token: await deriveWebhookSecret(token), allowed_updates: ['message', 'callback_query'],
+    url: webhook_url, secret_token: await deriveWebhookSecret(token), allowed_updates: ['message', 'callback_query', 'my_chat_member'],
     max_connections: 4, drop_pending_updates: false,
   });
   requireValid(enabled === true && (await info()).url === webhook_url, 'webhook_not_confirmed');
@@ -222,10 +223,10 @@ export async function bridgeStatus(env: Env, inst: InstallationRow, lookup: Look
   if (lookup.check_telegram) {
     const token = env.TELEGRAM_BOT_TOKEN;
     requireValid(!inst.bot_id || inst.bot_id === botIdFromToken(token), 'bot_identity_changed');
-    const { url, pending_update_count, last_error_date, last_error_message } =
+    const { url, pending_update_count, allowed_updates, last_error_date, last_error_message } =
       await callTelegramApi<WebhookInfo>(token, 'getWebhookInfo');
     const clean = (v?: string) => v == null ? v : redactToken(v, token);
-    telegram = { url: clean(url), pending_update_count, last_error_date, last_error_message: clean(last_error_message) };
+    telegram = { url: clean(url), pending_update_count, allowed_updates, last_error_date, last_error_message: clean(last_error_message) };
   }
   return { ok: true, installation, subscription, queue, topics, reply_latency, outbox, approval, telegram,...await contextStatus(env),...await intentStatus(env) };
 }

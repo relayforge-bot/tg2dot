@@ -196,6 +196,7 @@ test('shared command cooldown advances the replay watermark and brief is topic-l
   await resetCooldown(b);
   await post(b, 10, { text: '/help' });
   assert.deepEqual(last().reply_markup.inline_keyboard[0].map(k => k.callback_data), ['m:q', 'm:h']);
+  assert.doesNotMatch(last().text,/Send a message here/);
   await resetCooldown(b);
   await cmd(11, '/status');
   assert.match(last().text, /Queue.*Pending.*Next retry.*Topics/s);

@@ -84,7 +84,7 @@ async function trackNim(env:Env,ctx:ExecutionContext,result:NimResult){
  const health=await env.DB.prepare('SELECT consecutive_failures FROM nim_health WHERE id=1').first<{consecutive_failures:number}>();
  if(health&&health.consecutive_failures>=3){
   const day=Math.floor(now/86400000);
-  ctx.waitUntil(sendOwnerMessage(env.DB,env.TELEGRAM_BOT_TOKEN,'nim-failure-'+day,'general',{text:'NIM 长消息摘要连续失败至少 3 次，已改用本地规则压缩。请检查免费模型/API Key 或限流。未发送任何群消息内容到此通知。'}).catch(()=>{}));
+  ctx.waitUntil(sendOwnerMessage(env.DB,env.TELEGRAM_BOT_TOKEN,'nim-failure-'+day,'general',{text:'NIM 摘要连续失败 3 次，已改用本地压缩。请检查 Key 和服务状态。'}).catch(()=>{}));
  }
 }
 export async function readGroupHistory(env:Env,ctx:ExecutionContext,msg:MessageRow,route:GroupRoute):Promise<string|undefined>{

@@ -1,4 +1,4 @@
-import { handleGroupUpdate } from './groups.ts';
+import { handleGroupUpdate,handleGroupJoin,type GroupMembership } from './groups.ts';
 import {
   claimNextForTopic, consumePairingToken, decideApproval, getApproval, getInstallation, getQueueSummary,
   getSubscription, getTopic, insertMessage, listTopics, recordCommandAttempt, setTopicBrief, sha256Hex,
@@ -74,6 +74,7 @@ interface Update {
   message?: Message;
   callback_query?: Callback;
   edited_message?: Message;
+  my_chat_member?: GroupMembership;
 }
 interface Context extends Options {
   db: D1Database;
@@ -126,8 +127,7 @@ export async function queueSummary(db: D1Database, now: number) {
 async function menu(c: Context, thread: number | null, page: string) {
   const buttons = [{ text: 'Queue', callback_data: 'm:q' }, { text: 'Help', callback_data: 'm:h' }];
   if (thread) buttons.push({ text: 'Topic', callback_data: 'm:t' });
-  let text = 'Help\nSend a message here to forward it to dot.\n/status — queue status\n/brief — topic brief' +
-    '\n/brief text — save, /brief - — clear\n/drain — retry delivery';
+  let text = 'Help\n/status — queue\n/brief [text|-] — view/set/clear\n/drain — retry';
   if (page === 'm:q') {
     const q = await queueSummary(c.db, c.nowMs);
     const retry = q.next_attempt_at == null ? '—' : Math.max(0, Math.ceil((q.next_attempt_at - c.nowMs) / 1000)) + ' s';
@@ -286,6 +286,7 @@ export async function handleTelegramWebhook(request: Request, env: Env, ctx: Exe
   if (!Number.isSafeInteger(update?.update_id) || update.update_id < 0 || update.edited_message) return ack();
   const { message: m, update_id: id } = update;
   const db = env.DB, bot = botIdFromToken(token), nowMs = (opts.now ?? Date.now)();
+  if (update.my_chat_member) return handleGroupJoin(env,ctx,update.my_chat_member,id,opts);
   if (m && ['group', 'supergroup'].includes(m.chat?.type)) return handleGroupUpdate(env, ctx, m, id, opts);
   if (m && ((m.text != null && typeof m.text !== 'string') || m.chat?.type !== 'private' ||
     !Number.isSafeInteger(m.chat.id) || m.chat.id <= 0 ||
@@ -301,7 +302,7 @@ export async function handleTelegramWebhook(request: Request, env: Env, ctx: Exe
     if (payload && /^[A-Za-z0-9_-]{32,128}$/.test(payload) &&
       await consumePairingToken(db, await sha256Hex(payload), m.chat.id, bot, id, nowMs)) {
       await bestEffort({ ...opts, token }, 'sendMessage', { ...destination(m.chat.id, m.message_thread_id ?? null),
-        text: 'Connected! You can write here — messages will go straight to dot.' });
+        text: 'Connected!' });
       return ack();
     }
   }
@@ -310,7 +311,7 @@ export async function handleTelegramWebhook(request: Request, env: Env, ctx: Exe
     inst.owner_chat_id === null && inst.webhook_active && Number.isSafeInteger(m.date) && m.date > 0 &&
     m.date <= 8640000000000 && await recordCommandAttempt(db, id, nowMs, 10_000, bot)) {
     await bestEffort({ ...opts, token }, 'sendMessage', { ...destination(m.chat.id, m.message_thread_id ?? null),
-      text: 'Откройте свежую ссылку подключения из Dot' });
+      text: '请使用 Dot 的新配对链接。' });
     return ack();
   }
   if (!inst?.owner_user_id || !inst.owner_chat_id || inst.bot_id !== bot || id === inst.pairing_update_id) return ack();
