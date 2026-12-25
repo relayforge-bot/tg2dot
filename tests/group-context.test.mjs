@@ -121,6 +121,6 @@ test('group help is concise, owner-only, lists all shortcuts without waking Dot'
  await send(b,413,-101,42,'/help');
  const end=Date.now()+2000;while(b.by('sendMessage').length===before&&Date.now()<end)await new Promise(r=>setTimeout(r,20));
  assert.equal(b.by('sendMessage').length,before+1);const body=b.by('sendMessage').at(-1).body;
- for(const cmd of ['dotmode','dotallow','dotdeny','dotstatus','dotcontext','help'])assert.ok(body.text.includes('/'+cmd));
+ for(const cmd of ['dotmode','dotallow','dotdeny','dotstatus','dotcontext','dotintent','help'])assert.ok(body.text.includes('/'+cmd));
  assert.ok(body.text.length<350);assert.equal(ev(b).length,0);
 });

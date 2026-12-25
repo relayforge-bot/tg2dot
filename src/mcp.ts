@@ -1,3 +1,4 @@
+import {intentStatus} from './group-intent.ts';
 import { decisionDiagnostic } from './decision-diagnostic.ts';
 import { contextStatus, nimDiagnostic } from './group-context.ts';
 import { readGroupQuestion, replyGroupQuestion, groupResponseStatus, claimGroupImage, sendGroupImage, registerOwnerGroupCommands } from './groups.ts';
@@ -226,7 +227,7 @@ export async function bridgeStatus(env: Env, inst: InstallationRow, lookup: Look
     const clean = (v?: string) => v == null ? v : redactToken(v, token);
     telegram = { url: clean(url), pending_update_count, last_error_date, last_error_message: clean(last_error_message) };
   }
-  return { ok: true, installation, subscription, queue, topics, reply_latency, outbox, approval, telegram,...await contextStatus(env) };
+  return { ok: true, installation, subscription, queue, topics, reply_latency, outbox, approval, telegram,...await contextStatus(env),...await intentStatus(env) };
 }
 
 function messageContext(m: MessageRow) {

@@ -3,6 +3,9 @@ export interface Env {
   TELEGRAM_BOT_TOKEN: string;
   NVIDIA_NIM_API_KEY?: string;
   TYPESAFE_API_KEY?: string;
+  NVIDIA_NIM_PRODUCTION_API_KEY?: string;
+  DECISION_PRIMARY_PROVIDER?: string;
+  DECISION_FALLBACK_PROVIDER?: string;
 }
 
 export type InstallationState = 'unbound' | 'bound_private' | 'activating' | 'awaiting_start' | 'active';

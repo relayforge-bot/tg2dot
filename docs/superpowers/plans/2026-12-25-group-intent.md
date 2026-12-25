@@ -1,0 +1,8 @@
+# Group Intent Decision Implementation Plan
+**Goal:** Wake Dot for authorized naturally directed Telegram messages, while explicit mentions and genuine replies bypass decision providers.
+**Architecture:** Add an opt-in per-group gate with bounded same-topic history, a provider adapter registry, persistent deduplication and error health. Jev is primary, Perplexity is a fallback only for internal evaluation with the current NVIDIA trial entitlement. Normal mode must not send operational group traffic to trial endpoints.
+**Constraints:** No private context or raw identifiers, no provider request for explicit mentions/replies, no fallback on a valid negative score, >=0.9 triggers reply. Both eligible providers fail: ignore and increment chain failures once. Successful decision clears the chain count. 401/403/402 or missing secret: immediate deduplicated private alert; 12 consecutive exhausted decisions: alert once per episode. Group default off; test mode only for informed and consenting internal evaluators, with visible participant notice.
+- [ ] Add failing group integration tests for authorization/default-off, direct reply, context scope, provider fallback, valid negative, consecutive and critical alerts, deduplication, disabling.
+- [ ] Add additive schema and per-group /dotintent on|off|test command, with history bounds, reply role, and configuration fence.
+- [ ] Implement isolated provider adapters and chain orchestration, sanitized state, health and decisions. Record confirmed outgoing Dot text only when history is permitted.
+- [ ] Run targeted red/green and full suite, validate migrations and artifact, then deploy existing Site and mirror sanitized sources to feature branch.

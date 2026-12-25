@@ -1,3 +1,4 @@
+import {configureIntent,decideGroupIntent,type IntentMode} from './group-intent.ts';
 import { configureContext, recordGroupHistory, readGroupHistory, MAX_HISTORY_MESSAGES } from './group-context.ts';
 import { prepareGroupPhoto } from './media.ts';
 import { claimNextForTopic, getInstallation, getMessageByEventId, getSubscription, markMessageRead, sha256Hex, type Env } from './db.ts';
@@ -7,9 +8,9 @@ import { destination, pulseTyping, requireValid, sendOnce, updateResponseStatusF
 import { botIdFromToken, callTelegramApi, TelegramApiError } from './telegram.ts';
 
 type Actor={id:number;is_bot:boolean};
-interface GroupMessage { message_id:number;date:number;chat:{id:number;type:string};from?:Actor; text?:string;entities?:{type:string;offset:number;length:number}[];message_thread_id?:number;reply_to_message?:{from?:Actor;chat?:{id:number}} }
+interface GroupMessage { message_id:number;date:number;chat:{id:number;type:string};from?:Actor; text?:string;entities?:{type:string;offset:number;length:number}[];message_thread_id?:number;reply_to_message?:{from?:Actor;chat?:{id:number};message_id?:number;message_thread_id?:number} }
 const ack=()=>new Response(null,{status:200});
-const blockedKeys=['forward_origin','forward_date','forward_from','forward_from_chat','forward_sender_name','is_automatic_forward','external_reply','quote','business_connection_id','edit_date','sender_chat','via_bot'];
+const blockedKeys=['forward_origin','forward_date','forward_from','forward_from_chat','forward_sender_name','is_automatic_forward','external_reply','business_connection_id','edit_date','sender_chat','via_bot'];
 function human(a:Actor|undefined):a is Actor {return !!a && a.is_bot===false && Number.isSafeInteger(a.id)&&a.id>0;}
 function question(text:string, entities:GroupMessage['entities'], username:string) {
   // Explicitly addressed command works while Telegram's group privacy mode remains enabled.
@@ -29,8 +30,11 @@ export async function handleGroupUpdate(env:Env,ctx:ExecutionContext,m:GroupMess
   const inst=await getInstallation(db);
   if(inst?.state!=='active'||!inst.owner_chat_id||inst.bot_id!==botIdFromToken(token)||!inst.bot_username||!inst.webhook_active) return ack();
   const username=inst.bot_username.toLowerCase(), text=m.text, sender=m.from.id, chat=m.chat.id;
-  const bareContext=text.match(/^\/(dotmode|dotallow|dotdeny|dotstatus|dotcontext|help)(?:\s+(.+?))?\s*$/i);
-  const cmd=text.match(/^\/(dotmode|dotallow|dotdeny|dotstatus|dotcontext|help)@([A-Za-z0-9_]+)(?:\s+(.+?))?\s*$/i)
+  const replied=m.reply_to_message;
+  const directReply=!!(replied?.from?.is_bot===true&&replied.from.id===inst.bot_id&&replied.chat?.id===chat&&Number.isSafeInteger(replied.message_id)&&replied.message_id!>0&&(replied.message_thread_id??0)===(m.message_thread_id??0));
+  if('quote' in m&&!directReply)return ack();
+  const bareContext=text.match(/^\/(dotmode|dotallow|dotdeny|dotstatus|dotcontext|dotintent|help)(?:\s+(.+?))?\s*$/i);
+  const cmd=text.match(/^\/(dotmode|dotallow|dotdeny|dotstatus|dotcontext|dotintent|help)@([A-Za-z0-9_]+)(?:\s+(.+?))?\s*$/i)
     ?? (bareContext?[bareContext[0],bareContext[1],username,bareContext[2]]:null);
   if(cmd) {
     if(sender!==inst.owner_chat_id || cmd[2]!.toLowerCase()!==username) return ack();
@@ -44,10 +48,27 @@ export async function handleGroupUpdate(env:Env,ctx:ExecutionContext,m:GroupMess
         '/dotdeny [ID] — 移除白名单（可回复消息）',
         '/dotstatus — 当前群设置',
         '/dotcontext N — 最近 0～999 条；0 关闭',
+        '/dotintent off|on|test — 自动判断；test 为内部测试后备',
         '/help — 命令说明',
       ].join('\n'),opts));return ack();
     }
-    if(name==='dotstatus') { const p=await getGroupPolicy(db,chat);ctx.waitUntil(commandReply(env,m,`群聊模式：${p?.mode??'off'}；历史上下文：${p?.context_n??0} 条。`,opts));return ack(); }
+    if(name==='dotstatus') { const p=await getGroupPolicy(db,chat);ctx.waitUntil(commandReply(env,m,`群聊模式：${p?.mode??'off'}；历史上下文：${p?.context_n??0} 条；自动判断：${p?.intent_mode??'off'}。`,opts));return ack(); }
+    if(name==='dotintent') {
+      const p=await getGroupPolicy(db,chat);
+      const say=(v:string)=>ctx.waitUntil(commandReply(env,m,v,opts));
+      if(!arg){say('自动判断：'+(p?.intent_mode??'off')+'。用法：/dotintent off|on|test（test 仅内部研究测试）。');return ack();}
+      if(!['off','on','test'].includes(arg)){say('用法：/dotintent off|on|test');return ack();}
+      if(!p||p.mode==='off'){say('请先启用群聊模式。');return ack();}
+      if(p.last_command_message_id>=m.message_id)return ack();
+      if(arg!=='off'&&p.intent_mode!==arg){
+        const notice=arg==='test'?'自动判断（内部测试）：Jev → NIM Perplexity。仅经同意的测试群；当前消息及允许的历史会发送至模型，NIM 可能记录输入输出。':'自动判断：Jev；仅发送当前消息及允许的历史，启用表示已告知并取得成员同意。';
+        try{await callTelegramApi(env.TELEGRAM_BOT_TOKEN,'sendMessage',{...destination(chat,m.message_thread_id??null),text:notice,reply_parameters:{message_id:m.message_id,allow_sending_without_reply:false}},opts);}catch{return ack();}
+        if(!await configureIntent(env,chat,sender,m.message_id,arg as IntentMode))say('设置未生效，群配置已变化。');
+        return ack();
+      }
+      if(await configureIntent(env,chat,sender,m.message_id,arg as IntentMode))say('自动判断：'+arg+'。');
+      return ack();
+    }
     if(name==='dotcontext') {
       const p=await getGroupPolicy(db,chat);
       const say=(v:string)=>ctx.waitUntil(commandReply(env,m,v,opts));
@@ -83,15 +104,24 @@ export async function handleGroupUpdate(env:Env,ctx:ExecutionContext,m:GroupMess
   // Separate recording path: no event, NIM, queue or typing for ordinary messages.
   if(policy&&policy.context_n>0&&policy.mode!=='off'&&m.message_id>policy.context_since)
     await recordGroupHistory(env,chat,m.message_thread_id??0,m.message_id,sender,m.date,text).catch(()=>{});
-  const q=question(text,m.entities,username);
-  if(!validText(q,2000)) return ack();
   if(!policy||m.date<Math.floor(policy.updated_at/1000)||!allowed(policy,sender,inst.owner_chat_id)) return ack();
+  let q=question(text,m.entities,username);
+  if(!q&&directReply&&!text.startsWith('/'))q=text.trim();
+  let intentSince=0;
+  if(!q&&!text.startsWith('/')&&validText(text,2000)&&policy.intent_mode!=='off'){
+    const sub=await getSubscription(db);
+    if(sub?.state!=='active'||sub.expires_at<=now||sub.user_id!==inst.owner_user_id)return ack();
+    if(await decideGroupIntent(env,ctx,policy,{chat,thread:m.message_thread_id??0,id:m.message_id,sender,current:text},inst.owner_chat_id,opts).catch(()=>false)){
+      q=text.trim();intentSince=policy.intent_since;
+    }
+  }
+  if(!validText(q,2000)) return ack();
   const thread=m.message_thread_id??null, topic=`group:${chat}:${thread??0}`;
   const event= 'evt_tg_'+await sha256Hex([inst.bot_id,chat,updateId,m.message_id].join(':'));
   // Atomically bind the question to its route and current policy generation. No private fields or group history copied.
   const admission=await db.batch([
-    db.prepare(`INSERT INTO messages(event_id,update_id,message_id,topic_key,thread_id,message_type,message_date,received_at,text) SELECT ?,?,?,?,?, 'group_text',?,?,? WHERE EXISTS(SELECT 1 FROM group_policies WHERE chat_id=? AND revision=? AND mode!='off') ON CONFLICT(update_id) DO NOTHING`).bind(event,updateId,m.message_id,topic,thread,m.date,now,q,chat,policy.revision),
-    db.prepare(`INSERT OR IGNORE INTO group_questions(event_id,chat_id,sender_id,policy_revision) SELECT event_id,?,?,? FROM messages WHERE event_id=? AND message_type='group_text' AND topic_key=?`).bind(chat,sender,policy.revision,event,topic),
+    db.prepare(`INSERT INTO messages(event_id,update_id,message_id,topic_key,thread_id,message_type,message_date,received_at,text) SELECT ?,?,?,?,?, 'group_text',?,?,? WHERE EXISTS(SELECT 1 FROM group_policies WHERE chat_id=? AND revision=? AND mode!='off' AND (?=0 OR (intent_since=? AND intent_mode!='off' AND context_n=? AND context_since=?))) ON CONFLICT(update_id) DO NOTHING`).bind(event,updateId,m.message_id,topic,thread,m.date,now,q,chat,policy.revision,intentSince,intentSince,policy.context_n,policy.context_since),
+    db.prepare(`INSERT OR IGNORE INTO group_questions(event_id,chat_id,sender_id,policy_revision,intent_since) SELECT event_id,?,?,?,? FROM messages WHERE event_id=? AND message_type='group_text' AND topic_key=?`).bind(chat,sender,policy.revision,intentSince,event,topic),
   ]);
   const sub=await getSubscription(db);
   if(sub?.state!=='active'||sub.expires_at<=now||sub.user_id!==inst.owner_user_id) return ack();
@@ -127,10 +157,15 @@ export async function replyGroupQuestion(env:Env,id:string,text:string,opts:Opti
   requireValid(validText(text,4000),'invalid_text');
   const {msg,route}=await getQuestion(env,id);
   const hash=await sha256Hex(JSON.stringify({kind:'group_reply',eventId:id,text}));
-  return sendOnce(env.DB,{kind:'reply',key:id,hash,chat:route.chat_id,thread:msg.thread_id,topicKey:msg.topic_key,msg},async()=>{
+  const result=await sendOnce(env.DB,{kind:'reply',key:id,hash,chat:route.chat_id,thread:msg.thread_id,topicKey:msg.topic_key,msg},async()=>{
     const current=await authorizedGroupRoute(env.DB,msg); requireValid(current,'group_question_not_allowed');
     return callTelegramApi(env.TELEGRAM_BOT_TOKEN,'sendMessage',{...destination(route.chat_id,msg.thread_id),text,reply_parameters:{message_id:msg.message_id,allow_sending_without_reply:false}},opts);
   },opts);
+  if(result.ok&&'telegram_message_id' in result&&result.telegram_message_id){
+    const inst=await getInstallation(env.DB);
+    if(inst?.bot_id&&await authorizedGroupRoute(env.DB,msg))await recordGroupHistory(env,route.chat_id,msg.thread_id??0,result.telegram_message_id,inst.bot_id,Math.floor((opts.now??Date.now)()/1000),text,true).catch(()=>{});
+  }
+  return result;
 }
 
 export async function groupResponseStatus(env:Env,id:string,action:'begin'|'keep'|'end',opts:Options={}) {
@@ -179,6 +214,7 @@ const managementCommands=[
   {command:'dotdeny',description:'移除白名单成员（回复其消息或输入 ID）'},
   {command:'dotstatus',description:'查看当前群模式'},
   {command:'dotcontext',description:'查看或设置历史消息条数（0～999）'},
+  {command:'dotintent',description:'自动判断：off / on / test'},
   {command:'help',description:'查看快捷指令说明'},
 ];
 async function registerOwnerGroupMenu(env:Env,chat:number,opts:Options={}) {

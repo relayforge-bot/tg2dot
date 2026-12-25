@@ -29,6 +29,13 @@
       "when": 1798205731725,
       "tag": "0003_group_context",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "6",
+      "when": 1798210974191,
+      "tag": "0004_group_intent",
+      "breakpoints": true
     }
   ]
 }
