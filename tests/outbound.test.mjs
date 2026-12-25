@@ -225,3 +225,16 @@ test('first read emits typing in the private topic once and duplicate reads do n
   assert.deepEqual(b.by('sendChatAction')[0].body,{chat_id:42,message_thread_id:8,action:'typing'});
   await b.tool('telegram_read_message',{event_id:'e'}); assert.equal(b.by('sendChatAction').length,1);
 });
+
+test('explicit typing keep renews the background pulse without waiting for a model step',async t=>{
+  const b=await bridge(t); await b.seed('e');
+  await status(b,'keep',{kind:'typing'});
+  assert.equal(b.by('sendChatAction').length,1);
+  const deadline=Date.now()+15000;
+  while(b.by('sendChatAction').length<2&&Date.now()<deadline) await new Promise(r=>setTimeout(r,50));
+  assert.ok(b.by('sendChatAction').length>=2);
+  assert.equal((await reply(b)).ok,true);
+  const n=b.by('sendChatAction').length;
+  await new Promise(r=>setTimeout(r,4500));
+  assert.equal(b.by('sendChatAction').length,n);
+});

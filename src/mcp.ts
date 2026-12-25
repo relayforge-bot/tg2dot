@@ -248,7 +248,7 @@ async function readMessage(env: Env, ctx: ExecutionContext, id: string, includeA
   }
   if (firstRead) {
     await updateResponseStatus(db, token, id, 'begin', {kind:'typing',timeoutMs:5000}).catch(() => {});
-    ctx.waitUntil(pulseTyping(()=>updateResponseStatus(db,token,id,'keep',{kind:'typing',timeoutMs:5000}),true));
+    ctx.waitUntil(pulseTyping(()=>updateResponseStatus(db,token,id,'keep',{kind:'typing',background:true,timeoutMs:5000}),true));
   }
   return { ok: true, ...messageContext(msg), album: album?.map(messageContext) };
 }
@@ -271,7 +271,12 @@ async function callTool(request: Request, env: Env, ctx: ExecutionContext, userI
   const token = env.TELEGRAM_BOT_TOKEN, id = args.event_id as string;
   switch (name) {
     case 'telegram_read_group_question': return toolResult(await readGroupQuestion(env,ctx,id));
-    case 'telegram_group_response_status': return toolResult(await groupResponseStatus(env,id,args.action as 'begin'|'keep'|'end'));
+    case 'telegram_group_response_status': {
+      const action=args.action as 'begin'|'keep'|'end';
+      const result=await groupResponseStatus(env,id,action);
+      if(action==='keep') ctx.waitUntil(pulseTyping(()=>groupResponseStatus(env,id,'keep'),true));
+      return toolResult(result);
+    }
     case 'telegram_reply_group_question': return toolResult(await replyGroupQuestion(env,id,args.text as string));
     case 'telegram_claim_group_image': return toolResult(await claimGroupImage(env,id));
     case 'telegram_send_group_image': return toolResult(await sendGroupImage(env,id,args.mime_type,args.data_base64 as string,args.caption as string|undefined));
@@ -280,11 +285,15 @@ async function callTool(request: Request, env: Env, ctx: ExecutionContext, userI
       const result = await readAttachment(db, token, id, args.attachment_index as number | undefined);
       return toolResult(result.metadata, result.block);
     }
-    case 'telegram_response_status': return toolResult(await updateResponseStatus(db, token, id,
-      args.action as 'begin' | 'keep' | 'end', {
-        kind: args.kind as 'typing' | 'draft' | undefined, text: args.text as string | undefined,
-        reason: args.reason as 'finished' | 'waiting' | undefined,
-      }));
+    case 'telegram_response_status': {
+      const action=args.action as 'begin'|'keep'|'end';
+      const result=await updateResponseStatus(db,token,id,action,{
+        kind:args.kind as 'typing'|'draft'|undefined,text:args.text as string|undefined,
+        reason:args.reason as 'finished'|'waiting'|undefined,
+      });
+      if(action==='keep'&&args.kind==='typing') ctx.waitUntil(pulseTyping(()=>updateResponseStatus(db,token,id,'keep',{kind:'typing',background:true,timeoutMs:5000}),true));
+      return toolResult(result);
+    }
     case 'telegram_reply': return toolResult(await sendOrCompleteReply(db, token, id, args.action as 'send' | 'complete', args));
     case 'telegram_send_artifact': return toolResult(await sendArtifact(db, token, id,
       args.files as Parameters<typeof sendArtifact>[3], args.caption as string | undefined));

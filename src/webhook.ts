@@ -260,7 +260,7 @@ async function admit(c: Context, ctx: ExecutionContext, m: Message, id: number, 
   if (fresh) react(ctx, c.token, m.chat.id, m.message_id, '⚡', c);
   const sub = await getSubscription(c.db);
   if (sub?.state !== 'active' || sub.expires_at <= c.nowMs || sub.user_id !== c.owner) return ack();
-  if (fresh) ctx.waitUntil(pulseTyping(()=>updateResponseStatus(c.db,c.token,event_id,'keep',{...c,kind:'typing',timeoutMs:5000})));
+  if (fresh) ctx.waitUntil(pulseTyping(()=>updateResponseStatus(c.db,c.token,event_id,'keep',{...c,kind:'typing',background:true,timeoutMs:5000})));
   const now = c.now ?? Date.now;
   for (let i = 0; i < 4; i++) {
     const head = await claimNextForTopic(c.db, topic_key, crypto.randomUUID(), now(), 30000);

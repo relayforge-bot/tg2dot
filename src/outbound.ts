@@ -175,6 +175,7 @@ interface ProgressOptions extends Options {
   kind?: 'typing' | 'draft';
   text?: string;
   reason?: 'finished' | 'waiting';
+  background?: boolean;
 }
 
 export async function updateResponseStatus(db: D1Database, token: string, eventId: string,
@@ -201,6 +202,7 @@ export async function updateResponseStatusForRoute(db: D1Database, token: string
   requireValid(!prior.stopped && !await db.prepare('SELECT 1 FROM outbox WHERE op_key IN (?,?)')
     .bind(...keys).first(), 'progress_stopped');
   requireValid(now < msg.received_at + 1_800_000, 'progress_expired');
+  requireValid(!opts.background || prior.kind !== 'draft', 'progress_draft_active');
   const kind = opts.kind ?? prior.kind ?? 'typing';
   requireValid(kind === 'typing' || kind === 'draft', 'invalid_kind');
   const draft = kind === 'draft';
@@ -230,7 +232,7 @@ export async function updateResponseStatusForRoute(db: D1Database, token: string
 }
 
 // A Worker can keep background work alive briefly after its response, not forever.
- // No model calls and no new messages: only temporary Telegram chat actions.
+// No model calls and no new messages: only temporary Telegram chat actions.
 export async function pulseTyping(send: () => Promise<unknown>, delayFirst = false) {
   const deadline = Date.now() + 24000;
   if (delayFirst) await new Promise(resolve => setTimeout(resolve, 4000));
