@@ -124,3 +124,37 @@ test('group help is concise, owner-only, lists all shortcuts without waking Dot'
  for(const cmd of ['dotmode','dotallow','dotdeny','dotstatus','dotcontext','dotintent','help'])assert.ok(body.text.includes('/'+cmd));
  assert.ok(body.text.length<350);assert.equal(ev(b).length,0);
 });
+
+test('ordinary photos enter same-topic N-message history without waking or downloading until a question',async t=>{
+ const b=await setup(t);await mode(b,400,-101,'public');await mode(b,401,-102,'public');await ctx(b,402,-101,'2');await ctx(b,403,-102,'2');
+ const photo=(id,chat,thread,file_id,caption)=>b.webhook(message(id,{chat:{id:chat,type:'supergroup'},from:{id:77,is_bot:false},message_thread_id:thread,text:undefined,caption,photo:[{file_id,width:500,height:300,file_size:100}]}));
+ await photo(404,-101,9,'old-photo','old');
+ await photo(405,-102,9,'other-group','other');
+ await photo(406,-101,10,'other-topic','other');
+ await photo(407,-101,9,'recent-photo','截图');
+ await send(b,408,-101,77,'a newer message',9);
+ assert.equal(ev(b).length,0);assert.equal(b.by('getFile').length,0);
+ await send(b,409,-101,77,'@bridge_bot check this',9);
+ b.handlers.getFile=()=>ok({file_path:'photos/image.jpg'});b.handlers.download=()=>new Response(Buffer.from([255,216,255,224]));
+ const id=ev(b)[0];const rpc=async()=> (await(await b.rpc('tools/call',{name:'telegram_read_group_question',arguments:{event_id:id}})).json()).result;
+ const r=await rpc();assert.match(r.structuredContent.history,/截图/);assert.match(r.structuredContent.history,/历史图片1/);
+ assert.doesNotMatch(r.structuredContent.history,/old|other/);
+ assert.equal(r.structuredContent.history_images.length,1);assert.equal(r.structuredContent.history_images[0].label,'历史图片1');
+ assert.deepEqual(r.content[1],{type:'image',mimeType:'image/jpeg',data:'/9j/4A=='});
+ assert.deepEqual(b.by('getFile').map(x=>x.body.file_id),['recent-photo']);
+ assert.equal(b.by('nim').length,0);
+ await ctx(b,410,-101,'0');const before=b.by('getFile').length;const r2=await rpc();assert.equal(r2.structuredContent.history,undefined);assert.equal(r2.content.length,1);assert.equal(b.by('getFile').length,before);
+});
+
+test('history photo retrieval is bounded to three newest references, with a bare mention waking only the original group',async t=>{
+ const b=await setup(t);await mode(b,420,-101,'public');await ctx(b,421,-101,'20');
+ for(let i=422;i<427;i++)await b.webhook(message(i,{chat:{id:-101,type:'supergroup'},from:{id:77,is_bot:false},text:undefined,photo:[{file_id:'photo-'+i,width:300,height:300,file_size:100}]}));
+ assert.equal(ev(b).length,0);
+ await b.webhook(message(427,{chat:{id:-101,type:'supergroup'},from:{id:77,is_bot:false},text:'@bridge_bot',entities:[{type:'mention',offset:0,length:11}]}));
+ assert.equal(ev(b).length,1);
+ b.handlers.getFile=()=>ok({file_path:'photos/image.jpg'});b.handlers.download=()=>new Response(Buffer.from([255,216,255,224]));
+ const r=(await(await b.rpc('tools/call',{name:'telegram_read_group_question',arguments:{event_id:ev(b)[0]}})).json()).result;
+ assert.equal(r.structuredContent.history_images.length,3);
+ assert.equal(r.content.filter(c=>c.type==='image').length,3);
+ assert.deepEqual(b.by('getFile').map(x=>x.body.file_id),['photo-426','photo-425','photo-424']);
+});

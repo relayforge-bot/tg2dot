@@ -43,6 +43,13 @@
       "when": 1798218413964,
       "tag": "0005_group_onboarding",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "6",
+      "when": 1798252735990,
+      "tag": "0006_group_history_images",
+      "breakpoints": true
     }
   ]
 }

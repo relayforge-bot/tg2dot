@@ -115,3 +115,24 @@ test('intent enable status and help are concise, no parenthetical explanations',
  await send(b,133,-111,42,'/help');await wait(()=>b.by('sendMessage').some(x=>x.body.reply_parameters?.message_id===133));
  assert.doesNotMatch(b.by('sendMessage').find(x=>x.body.reply_parameters?.message_id===133).body.text,/[()（）]/);
 });
+
+test('natural-language image captions follow group intent while the image never reaches the classifier',async t=>{
+ const b=await setup(t);await send(b,300,-130,42,'/dotmode public');
+ const photo=[{file_id:'private-file-reference',width:400,height:300}];
+ const sendPhoto=(id,chat,sender,caption)=>send(b,id,chat,sender,'',{text:undefined,caption,photo});
+ await sendPhoto(301,-130,77,'dot请核查这张图');
+ assert.equal(b.by('decision').length,0);assert.equal(ev(b).length,0);
+ await send(b,302,-130,42,'/dotintent on');
+ b.handlers.decision=()=>score(.05);await sendPhoto(303,-130,77,'普通图片');
+ assert.equal(b.by('decision').length,1);assert.equal(ev(b).length,0);
+ assert.equal(b.by('getFile').length,0);
+ b.handlers.decision=()=>score(.98);await sendPhoto(304,-130,77,'dot你核查一下准确性');
+ assert.equal(b.by('decision').length,2);assert.equal(ev(b).length,1);
+ assert.match(b.by('decision').at(-1).body.state,/dot你核查一下准确性/);
+ assert.doesNotMatch(JSON.stringify(b.by('decision').at(-1).body),/private-file-reference/);
+ const row=await b.first('SELECT attachments_json,intent_since FROM messages JOIN group_questions USING(event_id) WHERE update_id=304');
+ assert.equal(JSON.parse(row.attachments_json)[0].file_id,'private-file-reference');assert.ok(row.intent_since>0);
+ await send(b,305,-130,42,'/dotintent off');
+ assert.equal((await b.tool('telegram_read_group_question',{event_id:ev(b)[0]})).ok,false);
+ assert.equal(b.by('getFile').length,0);
+});

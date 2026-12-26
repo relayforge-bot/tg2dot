@@ -1,4 +1,4 @@
-import { getInstallation, type Env, type MessageRow } from './db.ts';
+import { getInstallation, type Env, type MessageRow,type AttachmentMeta } from './db.ts';
 import { authorizedGroupRoute, getGroupPolicy, type GroupRoute } from './group-policy.ts';
 import { sendOwnerMessage } from './outbound.ts';
 
@@ -65,14 +65,15 @@ export async function configureContext(env:Env,chat:number,owner:number,id:numbe
  ]);
  return writes[0]?.meta.changes===1;
 }
-export async function recordGroupHistory(env:Env,chat:number,thread:number,id:number,sender:number,date:number,text:string,isBot=false){
+export async function recordGroupHistory(env:Env,chat:number,thread:number,id:number,sender:number,date:number,text:string,isBot=false,image?:AttachmentMeta){
  // Telegram message limit is 4096 characters, allowing up to 8192 UTF-16 code units.
+ if(image)text=text.trim()?'[图片] '+text:'[图片]';
  if(!text.trim()||text.length>8192||text.startsWith('/'))return;
- await env.DB.prepare(`INSERT OR IGNORE INTO group_history(chat_id,thread_id,message_id,sender_id,message_date,text,is_bot)
- SELECT ?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM group_policies WHERE chat_id=? AND mode!='off' AND context_n>0 AND context_since<? AND ?>=COALESCE((SELECT join_date FROM group_onboarding WHERE chat_id=?),0))`)
- .bind(chat,thread,id,sender,date,text,isBot?1:0,chat,id,date,chat).run();
+ await env.DB.prepare(`INSERT OR IGNORE INTO group_history(chat_id,thread_id,message_id,sender_id,message_date,text,is_bot,image_json)
+ SELECT ?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM group_policies WHERE chat_id=? AND mode!='off' AND context_n>0 AND context_since<? AND ?>=COALESCE((SELECT join_date FROM group_onboarding WHERE chat_id=?),0))`)
+ .bind(chat,thread,id,sender,date,text,isBot?1:0,image?JSON.stringify(image):null,chat,id,date,chat).run();
 }
-type HistoryRow={is_bot:number;message_id:number;sender_id:number;message_date:number;text:string;summary:string|null;summary_claimed_at:number|null};
+type HistoryRow={is_bot:number;message_id:number;sender_id:number;message_date:number;text:string;summary:string|null;summary_claimed_at:number|null;image_json:string|null};
 async function trackNim(env:Env,ctx:ExecutionContext,result:NimResult){
  if(!result.attempts&&result.reason!=='unconfigured')return;
  const now=Date.now();
@@ -87,7 +88,7 @@ async function trackNim(env:Env,ctx:ExecutionContext,result:NimResult){
   ctx.waitUntil(sendOwnerMessage(env.DB,env.TELEGRAM_BOT_TOKEN,'nim-failure-'+day,'general',{text:'NIM 摘要连续失败 3 次，已改用本地压缩。请检查 Key 和服务状态。'}).catch(()=>{}));
  }
 }
-export async function readGroupHistory(env:Env,ctx:ExecutionContext,msg:MessageRow,route:GroupRoute):Promise<string|undefined>{
+export async function readGroupHistory(env:Env,ctx:ExecutionContext,msg:MessageRow,route:GroupRoute):Promise<{text:string;images:{label:string;item:AttachmentMeta}[];stillAllowed:()=>Promise<boolean>}|undefined>{
  const p=await getGroupPolicy(env.DB,route.chat_id);
  if(!p||p.context_n===0||p.mode==='off'||p.context_since>=msg.message_id)return undefined;
  const stillAllowed=async()=>{
@@ -95,9 +96,10 @@ export async function readGroupHistory(env:Env,ctx:ExecutionContext,msg:MessageR
   return !!latest&&latest.context_n===p.context_n&&latest.context_since===p.context_since&&!!await authorizedGroupRoute(env.DB,msg);
  };
  const thread=msg.thread_id??0;
- const rows=(await env.DB.prepare(`SELECT message_id,sender_id,message_date,text,summary,summary_claimed_at,is_bot FROM group_history
+ const rows=(await env.DB.prepare(`SELECT message_id,sender_id,message_date,text,summary,summary_claimed_at,is_bot,image_json FROM group_history
  WHERE chat_id=? AND thread_id=? AND message_id>? AND message_id<? AND message_date>=COALESCE((SELECT join_date FROM group_onboarding WHERE chat_id=?),0) ORDER BY message_id DESC LIMIT ?`)
  .bind(route.chat_id,thread,p.context_since,msg.message_id,route.chat_id,p.context_n).all<HistoryRow>()).results;
+ const images:{label:string;item:AttachmentMeta}[]=[];
  const lines:string[]=[];const members=new Map<number,number>();
  const deadline=Date.now()+TOTAL_BUDGET;let size=0,previous='',jobs=0;
  for(const row of rows){
@@ -120,13 +122,16 @@ export async function readGroupHistory(env:Env,ctx:ExecutionContext,msg:MessageR
    }else body=extractSummary(row.text);
   }
   if(!members.has(row.sender_id))members.set(row.sender_id,members.size+1);
-  const line='['+(row.is_bot?'Dot':'成员'+members.get(row.sender_id))+' '+new Date(row.message_date*1000).toISOString().slice(0,16)+'Z'+(isLong?' 摘要':'')+'] '+body;
+  let image:{label:string;item:AttachmentMeta}|undefined;
+  if(row.image_json&&images.length<3){try{const item=JSON.parse(row.image_json) as AttachmentMeta;if(item.file_id)image={label:'历史图片'+(images.length+1),item};}catch{}}
+  const line='['+(row.is_bot?'Dot':'成员'+members.get(row.sender_id))+' '+new Date(row.message_date*1000).toISOString().slice(0,16)+'Z'+(isLong?' 摘要':'')+'] '+body+(image?' ['+image.label+']':'');
   if(line===previous)continue;
   if(size+line.length+(lines.length?1:0)>MAX_HISTORY_CHARS)break;
+  if(image)images.push(image);
   lines.push(line);size+=line.length+(lines.length>1?1:0);previous=line;
  }
  if(!await stillAllowed())return undefined;
- return lines.reverse().join('\n');
+ return {text:lines.reverse().join('\n'),images,stillAllowed};
 }
 export async function nimDiagnostic(env:Env){
  const text='测试通知：本周社区读书活动由周六改至周日下午两点，地点为活动中心二楼，报名截止周五晚上八点。'+

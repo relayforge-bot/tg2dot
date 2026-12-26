@@ -25,7 +25,7 @@ export interface GroupMembership {
  old_chat_member?:{status:string;user?:Actor;is_member?:boolean};
  new_chat_member?:{status:string;user?:Actor;is_member?:boolean};
 }
-const dataNotice='启用上下文或自动回复前，请征得群员同意。Jev/NIM 处理授权消息及历史；NIM 仅测试，可能留存。';
+const dataNotice='启用上下文或自动回复前，请征得群员同意。历史图片按需读取；Jev/NIM 仅处理文字，NIM 仅测试，可能留存。';
 const noticeSent=async(env:Env,chat:number)=>!!(await env.DB.prepare('SELECT notice_sent FROM group_onboarding WHERE chat_id=?').bind(chat).first<{notice_sent:number}>())?.notice_sent;
 const markNotice=async(env:Env,chat:number)=>env.DB.prepare('INSERT INTO group_onboarding(chat_id,notice_sent) VALUES(?,1) ON CONFLICT(chat_id) DO UPDATE SET notice_sent=1').bind(chat).run();
 async function activateJoinedGroup(env:Env,chat:number,joinedAt:number,updateId:number,opts:Options) {
@@ -171,18 +171,16 @@ export async function handleGroupUpdate(env:Env,ctx:ExecutionContext,m:GroupMess
   }
   const policy=await getGroupPolicy(db,chat);
   // Separate recording path: no event, NIM, queue or typing for ordinary messages.
-  if(!currentPhoto&&policy&&policy.context_n>0&&policy.mode!=='off'&&m.date>=Math.floor(policy.updated_at/1000)&&m.message_id>policy.context_since)
-    await recordGroupHistory(env,chat,m.message_thread_id??0,m.message_id,sender,m.date,text).catch(()=>{});
+  if(policy&&policy.context_n>0&&policy.mode!=='off'&&m.date>=Math.floor(policy.updated_at/1000)&&m.message_id>policy.context_since)
+    await recordGroupHistory(env,chat,m.message_thread_id??0,m.message_id,sender,m.date,text,false,currentPhoto).catch(()=>{});
   if(!policy||m.date<Math.floor(policy.updated_at/1000)||!allowed(policy,sender,inst.owner_chat_id)) return ack();
   let q=question(text,entities,username);
   const quotedPhoto=replied&&human(replied.from)&&replied.chat?.id===chat&&(replied.message_thread_id??0)===(m.message_thread_id??0)
     &&Number.isSafeInteger(replied.message_id)&&replied.message_id!<m.message_id&&replied.message_id!>0
     &&!blockedKeys.some(k=>k in replied)?groupPhoto(replied):undefined;
-  if(!q&&currentPhoto)q=question(text+' 查看图片',entities,username);
+  if(!q)q=question(text+(currentPhoto||quotedPhoto?' 查看图片':' 请结合最近消息回复'),entities,username);
   if(!q&&directReply&&!text.startsWith('/'))q=text.trim()||(currentPhoto?'查看图片':'');
-  const image=q?(currentPhoto??quotedPhoto):undefined;
-  // Photos are only read when explicitly addressed, never sent to intent or history models.
-  if(currentPhoto&&!q)return ack();
+  // Intent receives caption text only; never the image or its Telegram file ID.
   let intentSince=0;
   if(!q&&!text.startsWith('/')&&validText(text,2000)&&policy.intent_mode!=='off'){
     const sub=await getSubscription(db);
@@ -192,6 +190,7 @@ export async function handleGroupUpdate(env:Env,ctx:ExecutionContext,m:GroupMess
     }
   }
   if(!validText(q,2000)) return ack();
+  const image=currentPhoto??quotedPhoto;
   const thread=m.message_thread_id??null, topic=`group:${chat}:${thread??0}`;
   const event= 'evt_tg_'+await sha256Hex([inst.bot_id,chat,updateId,m.message_id].join(':'));
   // Atomically bind the question to its route and current policy generation. No private fields or group history copied.
@@ -225,9 +224,28 @@ export async function readGroupQuestion(env:Env,ctx:ExecutionContext,id:string) 
     ctx.waitUntil(pulseTyping(()=>groupResponseStatus(env,id,'keep'),true));
   }
   const history=await readGroupHistory(env,ctx,msg,route).catch(()=>undefined);
-  // Recheck original authorization after potentially slow summarization.
+  const current=await readGroupImage(env,id);
+  const historyBlocks:unknown[]=[], historyImages:unknown[]=[];
+  let remaining=imageLimit-(current?.metadata.ok&&'byte_size' in current.metadata?current.metadata.byte_size:0);
+  // Load only selected same-topic photos, once the question was authorized; never for the decision provider.
+  for(const ref of history?.images??[]){
+    if(!await history!.stillAllowed())break;
+    try{
+      requireValid(remaining>0,'file_too_large');
+      const result=await downloadAttachment(env.TELEGRAM_BOT_TOKEN,id,ref.item,0,1,{},remaining);
+      requireValid(result.block.type==='image'&&['image/jpeg','image/png','image/webp'].includes(result.metadata.mime_type),'unsupported_image');
+      if(!await history!.stillAllowed())break;
+      remaining-=result.metadata.byte_size;
+      historyBlocks.push(result.block);
+      historyImages.push({label:ref.label,ok:true,mime_type:result.metadata.mime_type,byte_size:result.metadata.byte_size});
+    }catch{historyImages.push({label:ref.label,ok:false,error:'image_unavailable'});}
+  }
   await getQuestion(env,id);
-  return {ok:true,scope:'group_public',event_id:id,text:msg.text,...(history!==undefined?{history}: {})};
+  const includeHistory=history&&await history.stillAllowed();
+  return {metadata:{ok:true,scope:'group_public',event_id:id,text:msg.text,
+    ...(current?{image:current.metadata}:{}),
+    ...(includeHistory?{history:history.text,...(historyImages.length?{history_images:historyImages}:{})}:{})},
+    blocks:[...(current?.block?[current.block]:[]),...(includeHistory?historyBlocks:[])]};
 }
 export async function readGroupImage(env:Env,id:string,opts:Options={}) {
  const {msg}=await getQuestion(env,id);
