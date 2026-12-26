@@ -64,8 +64,8 @@ function magic(bytes: Uint8Array) {
   return null;
 }
 
-function checkSize(size: number | undefined) {
-  requireValid(size === undefined || (Number.isSafeInteger(size) && size >= 0 && size <= inboundLimit), 'file_too_large');
+function checkSize(size: number | undefined, limit=inboundLimit) {
+  requireValid(size === undefined || (Number.isSafeInteger(size) && size >= 0 && size <= limit), 'file_too_large');
 }
 
 export async function readAttachment(db: D1Database, token: string, eventId: string,
@@ -75,11 +75,15 @@ export async function readAttachment(db: D1Database, token: string, eventId: str
   const index = attachmentIndex ?? 0;
   const item = attachments[index];
   requireValid(Number.isInteger(index) && index >= 0 && item?.file_id, 'attachment_not_found');
-  checkSize(item.file_size);
+  return downloadAttachment(token,eventId,item,index,attachments.length,opts);
+}
+
+export async function downloadAttachment(token:string,eventId:string,item:AttachmentMeta,index:number,count:number,opts:Options={},limit=inboundLimit) {
+  checkSize(item.file_size,limit);
   const file = await callTelegramApi<{ file_path: string; file_size?: number }>(
     token, 'getFile', { file_id: item.file_id }, opts);
-  checkSize(file.file_size);
-  const { bytes } = await downloadTelegramFile(token, file.file_path, inboundLimit, opts);
+  checkSize(file.file_size,limit);
+  const { bytes } = await downloadTelegramFile(token, file.file_path, limit, opts);
   const detected = magic(bytes);
   const declared = item.mime_type?.toLowerCase();
   // Never promote an unrecognized payload to an image or executable document by declaration.
@@ -92,7 +96,7 @@ export async function readAttachment(db: D1Database, token: string, eventId: str
   };
   const metadata = {
     ok: true, filename: item.file_name ?? null, mime_type: mimeType, byte_size: bytes.length,
-    attachment_index: index, attachment_count: attachments.length, type: item.type,
+    attachment_index: index, attachment_count: count, type: item.type,
     duration: item.duration ?? null, width: item.width ?? null, height: item.height ?? null,
   };
   return { metadata, block };

@@ -174,3 +174,22 @@ test('sendArtifact rejects closed topics before reservation and succeeds after r
   assert.equal((await send(b, [file('application/pdf', pdf)])).status, 'sent');
   assert.equal(b.by('sendDocument').length, 1);
 });
+
+test('paired owner photo webhook delivers attachment event and actual image content',async t=>{
+  const b=await bridge(t);
+  const {message}=await import('./bridge.mjs');
+  await b.subscribe();
+  await b.webhook(message(300,{text:undefined,caption:'What is this?',photo:[{file_id:'photo-from-owner',width:640,height:480}]}));
+  const event=b.by('event')[0].body;
+  assert.equal(event.data.type,'photo');
+  const q=await b.tool('telegram_read_message',{event_id:event.eventId});
+  assert.equal(q.caption,'What is this?');
+  assert.equal(q.attachments[0].attachment_index,0);
+  b.handlers.getFile=()=>ok({file_path:'photos/owner.png'});
+  b.handlers.download=()=>new Response(Buffer.from(png,'latin1'));
+  const result=(await(await b.rpc('tools/call',{name:'telegram_read_attachment',arguments:{event_id:event.eventId,attachment_index:0}})).json()).result;
+  assert.equal(result.content[1].type,'image');
+  assert.equal(result.content[1].mimeType,'image/png');
+  assert.equal(result.content[1].data,Buffer.from(png,'latin1').toString('base64'));
+  assert.equal((await b.tool('telegram_read_group_question',{event_id:event.eventId})).ok,false);
+});

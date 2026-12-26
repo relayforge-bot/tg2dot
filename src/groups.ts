@@ -1,14 +1,24 @@
 import {configureIntent,decideGroupIntent,type IntentMode} from './group-intent.ts';
 import { configureContext, recordGroupHistory, readGroupHistory, MAX_HISTORY_MESSAGES } from './group-context.ts';
-import { prepareGroupPhoto } from './media.ts';
-import { claimNextForTopic, getInstallation, getMessageByEventId, getSubscription, markMessageRead, sha256Hex, type Env } from './db.ts';
+import { prepareGroupPhoto,downloadAttachment } from './media.ts';
+import { claimNextForTopic, getInstallation, getMessageByEventId, getSubscription, markMessageRead, sha256Hex, type Env,type AttachmentMeta } from './db.ts';
 import { allowed, authorizedGroupRoute, changeGroupPolicy, getGroupPolicy, groupModes, type GroupMode } from './group-policy.ts';
 import { deliverMessageEvent } from './events.ts';
 import { destination, pulseTyping, requireValid, sendOnce, updateResponseStatusForRoute, validText, type Options } from './outbound.ts';
 import { botIdFromToken, callTelegramApi, TelegramApiError } from './telegram.ts';
 
 type Actor={id:number;is_bot:boolean};
-interface GroupMessage { message_id:number;date:number;chat:{id:number;type:string};from?:Actor; text?:string;entities?:{type:string;offset:number;length:number}[];message_thread_id?:number;reply_to_message?:{from?:Actor;chat?:{id:number};message_id?:number;message_thread_id?:number} }
+type ImageFile=Omit<AttachmentMeta,'type'>;
+type ImageSource={photo?:ImageFile[];document?:ImageFile};
+interface GroupMessage extends ImageSource { message_id:number;date:number;chat:{id:number;type:string};from?:Actor; text?:string;caption?:string;entities?:{type:string;offset:number;length:number}[];caption_entities?:GroupMessage['entities'];message_thread_id?:number;reply_to_message?:Partial<GroupMessage> }
+const imageLimit=5*1024*1024;
+function groupPhoto(m:ImageSource):AttachmentMeta|undefined {
+ const valid=(f:ImageFile)=>typeof f?.file_id==='string'&&f.file_id.length>0&&f.file_id.length<=1024&&(f.file_size===undefined||(Number.isSafeInteger(f.file_size)&&f.file_size>=0&&f.file_size<=imageLimit));
+ const photo=Array.isArray(m.photo)?m.photo.filter(valid).sort((a,b)=>(b.width??0)*(b.height??0)-(a.width??0)*(a.height??0))[0]:undefined;
+ const f=photo??(m.document&&['image/png','image/jpeg','image/webp'].includes(m.document.mime_type??'')&&valid(m.document)?m.document:undefined);
+ return f?{type:photo?'photo':'document',file_id:f.file_id,file_size:f.file_size,width:f.width,height:f.height}:undefined;
+}
+
 const ack=()=>new Response(null,{status:200});
 export interface GroupMembership {
  chat:{id:number;type:string};from?:Actor;date:number;
@@ -74,17 +84,20 @@ async function commandReply(env:Env,m:GroupMessage,text:string,opts:Options) {
 }
 export async function handleGroupUpdate(env:Env,ctx:ExecutionContext,m:GroupMessage,updateId:number,opts:Options={}) {
   const db=env.DB,token=env.TELEGRAM_BOT_TOKEN, now=(opts.now??Date.now)();
-  if(!['group','supergroup'].includes(m.chat?.type)||!Number.isSafeInteger(m.chat.id)||m.chat.id>=0||!human(m.from)||!Number.isSafeInteger(m.message_id)||m.message_id<=0||!Number.isSafeInteger(m.date)||m.date<=0||m.date>8640000000000||typeof m.text!=='string'||blockedKeys.some(k=>k in m)||(m.message_thread_id!=null&&(!Number.isSafeInteger(m.message_thread_id)||m.message_thread_id<=0))) return ack();
+  if(!['group','supergroup'].includes(m.chat?.type)||!Number.isSafeInteger(m.chat.id)||m.chat.id>=0||!human(m.from)||!Number.isSafeInteger(m.message_id)||m.message_id<=0||!Number.isSafeInteger(m.date)||m.date<=0||m.date>8640000000000||(m.text!=null&&typeof m.text!=='string')||(m.caption!=null&&typeof m.caption!=='string')||blockedKeys.some(k=>k in m)||(m.message_thread_id!=null&&(!Number.isSafeInteger(m.message_thread_id)||m.message_thread_id<=0))) return ack();
   const inst=await getInstallation(db);
   if(inst?.state!=='active'||!inst.owner_chat_id||inst.bot_id!==botIdFromToken(token)||!inst.bot_username||!inst.webhook_active) return ack();
-  const username=inst.bot_username.toLowerCase(), text=m.text, sender=m.from.id, chat=m.chat.id;
+  const currentPhoto=groupPhoto(m);
+  if(typeof m.text!=='string'&&!currentPhoto)return ack();
+  const username=inst.bot_username.toLowerCase(), text=m.text??m.caption??'', sender=m.from.id, chat=m.chat.id;
+  const entities=m.text!=null?m.entities:m.caption_entities;
   const replied=m.reply_to_message;
   const directReply=!!(replied?.from?.is_bot===true&&replied.from.id===inst.bot_id&&replied.chat?.id===chat&&Number.isSafeInteger(replied.message_id)&&replied.message_id!>0&&(replied.message_thread_id??0)===(m.message_thread_id??0));
   if('quote' in m&&!directReply)return ack();
   const bareContext=text.match(/^\/(dotmode|dotallow|dotdeny|dotstatus|dotcontext|dotintent|help)(?:\s+(.+?))?\s*$/i);
   const cmd=text.match(/^\/(dotmode|dotallow|dotdeny|dotstatus|dotcontext|dotintent|help)@([A-Za-z0-9_]+)(?:\s+(.+?))?\s*$/i)
     ?? (bareContext?[bareContext[0],bareContext[1],username,bareContext[2]]:null);
-  if(cmd) {
+  if(cmd&&!currentPhoto) {
     if(sender!==inst.owner_chat_id || cmd[2]!.toLowerCase()!==username) return ack();
     // Old commands held by Telegram should not re-enable group access after an outage.
     if(now-m.date*1000>300000||m.date*1000-now>60000) return ack();
@@ -158,11 +171,18 @@ export async function handleGroupUpdate(env:Env,ctx:ExecutionContext,m:GroupMess
   }
   const policy=await getGroupPolicy(db,chat);
   // Separate recording path: no event, NIM, queue or typing for ordinary messages.
-  if(policy&&policy.context_n>0&&policy.mode!=='off'&&m.date>=Math.floor(policy.updated_at/1000)&&m.message_id>policy.context_since)
+  if(!currentPhoto&&policy&&policy.context_n>0&&policy.mode!=='off'&&m.date>=Math.floor(policy.updated_at/1000)&&m.message_id>policy.context_since)
     await recordGroupHistory(env,chat,m.message_thread_id??0,m.message_id,sender,m.date,text).catch(()=>{});
   if(!policy||m.date<Math.floor(policy.updated_at/1000)||!allowed(policy,sender,inst.owner_chat_id)) return ack();
-  let q=question(text,m.entities,username);
-  if(!q&&directReply&&!text.startsWith('/'))q=text.trim();
+  let q=question(text,entities,username);
+  const quotedPhoto=replied&&human(replied.from)&&replied.chat?.id===chat&&(replied.message_thread_id??0)===(m.message_thread_id??0)
+    &&Number.isSafeInteger(replied.message_id)&&replied.message_id!<m.message_id&&replied.message_id!>0
+    &&!blockedKeys.some(k=>k in replied)?groupPhoto(replied):undefined;
+  if(!q&&currentPhoto)q=question(text+' 查看图片',entities,username);
+  if(!q&&directReply&&!text.startsWith('/'))q=text.trim()||(currentPhoto?'查看图片':'');
+  const image=q?(currentPhoto??quotedPhoto):undefined;
+  // Photos are only read when explicitly addressed, never sent to intent or history models.
+  if(currentPhoto&&!q)return ack();
   let intentSince=0;
   if(!q&&!text.startsWith('/')&&validText(text,2000)&&policy.intent_mode!=='off'){
     const sub=await getSubscription(db);
@@ -176,7 +196,7 @@ export async function handleGroupUpdate(env:Env,ctx:ExecutionContext,m:GroupMess
   const event= 'evt_tg_'+await sha256Hex([inst.bot_id,chat,updateId,m.message_id].join(':'));
   // Atomically bind the question to its route and current policy generation. No private fields or group history copied.
   const admission=await db.batch([
-    db.prepare(`INSERT INTO messages(event_id,update_id,message_id,topic_key,thread_id,message_type,message_date,received_at,text) SELECT ?,?,?,?,?, 'group_text',?,?,? WHERE EXISTS(SELECT 1 FROM group_policies WHERE chat_id=? AND revision=? AND mode!='off' AND (?=0 OR (intent_since=? AND intent_mode!='off' AND context_n=? AND context_since=?))) ON CONFLICT(update_id) DO NOTHING`).bind(event,updateId,m.message_id,topic,thread,m.date,now,q,chat,policy.revision,intentSince,intentSince,policy.context_n,policy.context_since),
+    db.prepare(`INSERT INTO messages(event_id,update_id,message_id,topic_key,thread_id,message_type,message_date,received_at,text,attachments_json) SELECT ?,?,?,?,?, 'group_text',?,?,?,? WHERE EXISTS(SELECT 1 FROM group_policies WHERE chat_id=? AND revision=? AND mode!='off' AND (?=0 OR (intent_since=? AND intent_mode!='off' AND context_n=? AND context_since=?))) ON CONFLICT(update_id) DO NOTHING`).bind(event,updateId,m.message_id,topic,thread,m.date,now,q,image?JSON.stringify([image]):null,chat,policy.revision,intentSince,intentSince,policy.context_n,policy.context_since),
     db.prepare(`INSERT OR IGNORE INTO group_questions(event_id,chat_id,sender_id,policy_revision,intent_since) SELECT event_id,?,?,?,? FROM messages WHERE event_id=? AND message_type='group_text' AND topic_key=?`).bind(chat,sender,policy.revision,intentSince,event,topic),
   ]);
   const sub=await getSubscription(db);
@@ -208,6 +228,21 @@ export async function readGroupQuestion(env:Env,ctx:ExecutionContext,id:string) 
   // Recheck original authorization after potentially slow summarization.
   await getQuestion(env,id);
   return {ok:true,scope:'group_public',event_id:id,text:msg.text,...(history!==undefined?{history}: {})};
+}
+export async function readGroupImage(env:Env,id:string,opts:Options={}) {
+ const {msg}=await getQuestion(env,id);
+ const attachments:AttachmentMeta[]=JSON.parse(msg.attachments_json??'[]');
+ const item=attachments[0];
+ if(!item)return null;
+ try {
+  const result=await downloadAttachment(env.TELEGRAM_BOT_TOKEN,id,item,0,1,opts,imageLimit);
+  requireValid(result.block.type==='image'&&['image/jpeg','image/png','image/webp'].includes(result.metadata.mime_type),'unsupported_image');
+  await getQuestion(env,id);
+  return {metadata:result.metadata,block:result.block};
+ } catch {
+  await getQuestion(env,id);
+  return {metadata:{ok:false,error:'image_unavailable'},block:undefined};
+ }
 }
 export async function replyGroupQuestion(env:Env,id:string,text:string,opts:Options={}) {
   requireValid(validText(text,4000),'invalid_text');

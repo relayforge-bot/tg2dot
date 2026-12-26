@@ -134,3 +134,64 @@ test('management command menu is scoped exclusively to the paired owner within k
   await mode(b,101,-1001,'public',77);
   const row=await b.first('SELECT mode FROM group_policies WHERE chat_id=-1001');assert.equal(row.mode,'owner');
 });
+
+test('addressed group photos return real MCP image content without leaking IDs or private scope',async t=>{
+  const b=await setup(t); await mode(b,200,-1001,'public');
+  const photo=[{file_id:'thumb',width:32,height:32},{file_id:'full',width:400,height:300,file_size:100}];
+  const caption='@bridge_bot read this';
+  await b.webhook(group(201,-1001,77,'',{text:undefined,caption:'ordinary photo',photo}));
+  await b.webhook(group(202,-1002,77,'',{text:undefined,caption,caption_entities:[{type:'mention',offset:0,length:11}],photo}));
+  assert.equal(events(b).length,0);
+  await b.webhook(group(203,-1001,77,'',{text:undefined,caption,caption_entities:[{type:'mention',offset:0,length:11}],photo,message_thread_id:9}));
+  assert.equal(events(b).length,1);
+  const id=events(b)[0].eventId;
+  b.handlers.getFile=()=>ok({file_path:'photos/image.jpg'});
+  const {Response}=await import('miniflare');
+  b.handlers.download=()=>new Response(Buffer.from([255,216,255,224]));
+  const read=async()=> (await(await b.rpc('tools/call',{name:'telegram_read_group_question',arguments:{event_id:id}})).json()).result;
+  const result=await read();
+  assert.equal(result.structuredContent.text,'read this');
+  assert.equal(result.structuredContent.scope,'group_public');
+  assert.equal(result.structuredContent.image.mime_type,'image/jpeg');
+  assert.deepEqual(result.content[1],{type:'image',mimeType:'image/jpeg',data:'/9j/4A=='});
+  assert.equal(b.by('getFile').at(-1).body.file_id,'full');
+  assert.equal((await b.tool('telegram_read_attachment',{event_id:id})).ok,false);
+  await mode(b,204,-1001,'off');
+  const before=b.by('getFile').length;
+  assert.equal((await read()).isError,true);
+  assert.equal(b.by('getFile').length,before);
+});
+
+test('reply to a same-topic human photo obtains only that image when Dot is explicitly addressed',async t=>{
+  const b=await setup(t); await mode(b,210,-1001,'public');
+  const photo={file_id:'photo',width:400,height:300};
+  const quoted={chat:{id:-1001},from:{id:77,is_bot:false},message_id:211,date:Math.floor(Date.now()/1000),message_thread_id:9,photo:[photo]};
+  await b.webhook(group(212,-1001,77,'@bridge_bot check this',{message_thread_id:9,reply_to_message:quoted}));
+  await b.webhook(group(213,-1001,77,'@bridge_bot check this',{message_thread_id:10,reply_to_message:quoted}));
+  assert.equal(events(b).length,2);
+  const one=await b.first('SELECT attachments_json FROM messages WHERE update_id=212');
+  const two=await b.first('SELECT attachments_json FROM messages WHERE update_id=213');
+  assert.equal(JSON.parse(one.attachments_json)[0].file_id,'photo');
+  assert.equal(two.attachments_json,null);
+});
+
+test('group images without a caption require an actual bot reply or explicit mention, not the intent model',async t=>{
+  const b=await setup(t); await mode(b,220,-1001,'public');
+  await b.run("UPDATE group_policies SET intent_mode='test',intent_since=1 WHERE chat_id=-1001");
+  const photo=[{file_id:'pic',width:300,height:200}];
+  await b.webhook(group(221,-1001,77,'',{text:undefined,photo}));
+  assert.equal(events(b).length,0);
+  assert.equal(b.by('decision').length,0);
+  await b.webhook(group(222,-1001,77,'',{text:undefined,caption:'@bridge_bot',caption_entities:[{type:'mention',offset:0,length:11}],photo}));
+  assert.equal(events(b).length,1);
+  await b.webhook(group(223,-1001,77,'',{text:undefined,photo,reply_to_message:{from:{id:123,is_bot:true},chat:{id:-1001},message_id:220}}));
+  assert.equal(events(b).length,2);
+  assert.equal(b.by('decision').length,0);
+  b.handlers.getFile=()=>ok({file_path:'photos/notphoto.bin'});
+  const {Response}=await import('miniflare');
+  b.handlers.download=()=>new Response('not an image');
+  const id=events(b)[0].eventId;
+  const response=await(await b.rpc('tools/call',{name:'telegram_read_group_question',arguments:{event_id:id}})).json();
+  assert.equal(response.result.structuredContent.image.error,'image_unavailable');
+  assert.equal(response.result.content.length,1);
+});
