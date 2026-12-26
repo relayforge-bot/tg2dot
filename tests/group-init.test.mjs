@@ -15,7 +15,7 @@ test('owner adding bot registers owner-only shortcuts and activates public, no D
  const b=await setup(t);const update=join(501,-301);
  assert.equal((await b.webhook(update)).status,200);
  await wait(()=>b.by('sendMessage').length===1&&b.by('setMyCommands').length===1);
- const guide=b.by('sendMessage')[0].body;assert.equal(guide.chat_id,-301);assert.match(guide.text,/群聊模式：public/);assert.match(guide.text,/20 条/);assert.match(guide.text,/自动回复：已开启/);assert.doesNotMatch(guide.text,/\/init|初始化/);
+ const guide=b.by('sendMessage')[0].body;assert.equal(guide.chat_id,-301);assert.match(guide.text,/群聊模式：public/);assert.match(guide.text,/20 条/);assert.match(guide.text,/自动回复：已开启/);assert.match(guide.text,/请征得群员同意/);assert.doesNotMatch(guide.text,/\/init|初始化/);
  assert.deepEqual(b.by('setMyCommands')[0].body.scope,{type:'chat_member',chat_id:-301,user_id:42});
  assert.ok(!b.by('setMyCommands')[0].body.commands.some(x=>x.command==='init'));
  const p=await b.first('SELECT * FROM group_policies WHERE chat_id=-301');assert.equal(p.mode,'public');assert.equal(p.context_n,20);assert.equal(p.intent_mode,'test');assert.equal(p.intent_since,1);
@@ -52,6 +52,8 @@ test('new group defaults require successful notice delivery and rejoining restor
  const old=await b.first('SELECT * FROM group_policies WHERE chat_id=-341');
  const rejoin=join(543,-341);
  await b.webhook(rejoin);await wait(()=>b.by('sendMessage').some(x=>x.body.chat_id===-341&&x.body.text.includes('20 条')));
+ const welcome=b.by('sendMessage').find(x=>x.body.chat_id===-341&&!x.body.reply_parameters&&x.body.text.includes('20 条'));
+ assert.equal(welcome.body.text,'群聊模式：public\n历史上下文：20 条\n自动回复：已开启');
  const chosen=await b.first('SELECT * FROM group_policies WHERE chat_id=-341');assert.equal(chosen.mode,'public');assert.equal(chosen.context_n,20);assert.equal(chosen.intent_mode,'test');assert.ok(chosen.revision>old.revision);
  await b.webhook(msg(544,-341,42,'/dotstatus'));await wait(()=>b.by('sendMessage').some(x=>x.body.reply_parameters?.message_id===544&&/public.*20 条.*on/.test(x.body.text)));
  await b.webhook(msg(545,-341,42,'/dotcontext 7'));await b.webhook(rejoin);

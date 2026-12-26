@@ -25,7 +25,8 @@ async function activateJoinedGroup(env:Env,chat:number,joinedAt:number,updateId:
  revision=group_policies.revision+1,updated_at=excluded.updated_at
  RETURNING revision,last_command_message_id`).bind(chat,joinedAt,chat,updateId).first<{revision:number;last_command_message_id:number}>();
  if(change){
-  const text='群聊模式：public\n历史上下文：20 条\n自动回复：已开启\n'+dataNotice;
+  const shown=await noticeSent(env,chat);
+  const text='群聊模式：public\n历史上下文：20 条\n自动回复：已开启'+(shown?'':'\n'+dataNotice);
   try{
    await callTelegramApi(env.TELEGRAM_BOT_TOKEN,'sendMessage',{chat_id:chat,text},opts);
    await env.DB.prepare('UPDATE group_onboarding SET notice_sent=1 WHERE chat_id=? AND join_update_id=?').bind(chat,updateId).run();
@@ -50,7 +51,7 @@ export async function handleGroupJoin(env:Env,ctx:ExecutionContext,u:GroupMember
  const joined=next.status==='member'||next.status==='administrator'||(next.status==='restricted'&&next.is_member===true);
  if(!absent||!joined)return ack();
  const r=await env.DB.prepare(`INSERT INTO group_onboarding(chat_id,join_date,join_update_id,notice_sent) VALUES(?,?,?,0)
- ON CONFLICT(chat_id) DO UPDATE SET join_date=excluded.join_date,join_update_id=excluded.join_update_id,notice_sent=0
+ ON CONFLICT(chat_id) DO UPDATE SET join_date=excluded.join_date,join_update_id=excluded.join_update_id
  WHERE excluded.join_date>join_date OR (excluded.join_date=join_date AND excluded.join_update_id>join_update_id)`).bind(chat,u.date,updateId).run();
  if(r.meta.changes===1)ctx.waitUntil(activateJoinedGroup(env,chat,u.date*1000,updateId,opts).catch(()=>{}));
  return ack();
