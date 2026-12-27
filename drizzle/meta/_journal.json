@@ -50,6 +50,13 @@
       "when": 1798252735990,
       "tag": "0006_group_history_images",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "6",
+      "when": 1798331180961,
+      "tag": "0007_group_bot_history",
+      "breakpoints": true
     }
   ]
 }
