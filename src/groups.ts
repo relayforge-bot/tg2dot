@@ -1,8 +1,8 @@
 import {configureIntent,decideGroupIntent,type IntentMode} from './group-intent.ts';
 import { configureContext, recordGroupHistory, readGroupHistory, MAX_HISTORY_MESSAGES } from './group-context.ts';
 import { prepareGroupPhoto,downloadAttachment } from './media.ts';
-import { claimNextForTopic, getInstallation, getMessageByEventId, getSubscription, markMessageRead, sha256Hex, type Env,type AttachmentMeta } from './db.ts';
-import { allowed, authorizedGroupRoute, changeGroupPolicy, getGroupPolicy, groupModes, type GroupMode } from './group-policy.ts';
+import { claimNextForTopic, getInstallation, getMessageByEventId, getSubscription, markMessageRead, sha256Hex, type Env,type AttachmentMeta,type InstallationRow } from './db.ts';
+import { allowed, authorizedGroupRoute, changeGroupPolicy, configureBotConversation, stopGroupWork, getGroupPolicy, getGroupRoute, groupModes, type GroupMode, type Policy } from './group-policy.ts';
 import { deliverMessageEvent } from './events.ts';
 import { destination, pulseTyping, requireValid, sendOnce, updateResponseStatusForRoute, validText, type Options } from './outbound.ts';
 import { botIdFromToken, callTelegramApi, TelegramApiError } from './telegram.ts';
@@ -31,7 +31,7 @@ const markNotice=async(env:Env,chat:number)=>env.DB.prepare('INSERT INTO group_o
 async function activateJoinedGroup(env:Env,chat:number,joinedAt:number,updateId:number,opts:Options) {
  const change=await env.DB.prepare(`INSERT INTO group_policies(chat_id,mode,last_command_message_id,updated_at)
  SELECT ?,'public',0,? WHERE EXISTS(SELECT 1 FROM group_onboarding WHERE chat_id=? AND join_update_id=?)
- ON CONFLICT(chat_id) DO UPDATE SET mode='public',context_n=0,context_since=0,intent_mode='off',intent_since=0,
+ ON CONFLICT(chat_id) DO UPDATE SET mode='public',context_n=0,context_since=0,intent_mode='off',intent_since=0,bot_remaining=0,bot_epoch=0,stop_since=0,
  revision=group_policies.revision+1,updated_at=excluded.updated_at
  RETURNING revision,last_command_message_id`).bind(chat,joinedAt,chat,updateId).first<{revision:number;last_command_message_id:number}>();
  if(change){
@@ -91,20 +91,23 @@ export async function handleGroupUpdate(env:Env,ctx:ExecutionContext,m:GroupMess
   const currentPhoto=groupPhoto(m);
   if(typeof m.text!=='string'&&!currentPhoto)return ack();
   const username=inst.bot_username.toLowerCase(), text=m.text??m.caption??'', sender=m.from.id, chat=m.chat.id;
+  const entities=m.text!=null?m.entities:m.caption_entities;
+  const replied=m.reply_to_message;
+  const directReply=!!(replied?.from?.is_bot===true&&replied.from.id===inst.bot_id&&replied.chat?.id===chat&&Number.isSafeInteger(replied.message_id)&&replied.message_id!>0&&(replied.message_thread_id??0)===(m.message_thread_id??0));
   if(m.from.is_bot){
     if(sender===inst.bot_id)return ack();
     const policy=await getGroupPolicy(db,chat);
     const botUsername=typeof m.from.username==='string'&&/^[A-Za-z0-9_]{1,64}$/.test(m.from.username)?m.from.username:undefined;
     if(policy&&policy.context_n>0&&policy.mode!=='off'&&m.date>=Math.floor(policy.updated_at/1000)&&m.message_id>policy.context_since)
       await recordGroupHistory(env,chat,m.message_thread_id??0,m.message_id,sender,m.date,text,true,currentPhoto,botUsername).catch(()=>{});
-    return ack();
+    if(!policy||policy.mode==='off'||!policy.bot_epoch||m.message_id<=policy.bot_epoch||m.message_id<=policy.stop_since||currentPhoto||m.date<Math.floor(policy.updated_at/1000)||now-m.date*1000>300000||m.date*1000-now>60000||('quote' in m&&!directReply))return ack();
+    const q=question(text,entities,username)||(directReply&&!text.startsWith('/')?text.trim():'');
+    if(!validText(q,2000))return ack();
+    return admitGroupQuestion(env,ctx,inst,policy,m,updateId,q,0,undefined,policy.bot_epoch,opts);
   }
-  const entities=m.text!=null?m.entities:m.caption_entities;
-  const replied=m.reply_to_message;
-  const directReply=!!(replied?.from?.is_bot===true&&replied.from.id===inst.bot_id&&replied.chat?.id===chat&&Number.isSafeInteger(replied.message_id)&&replied.message_id!>0&&(replied.message_thread_id??0)===(m.message_thread_id??0));
   if('quote' in m&&!directReply)return ack();
-  const bareContext=text.match(/^\/(dotmode|dotallow|dotdeny|dotstatus|dotcontext|dotintent|help)(?:\s+(.+?))?\s*$/i);
-  const cmd=text.match(/^\/(dotmode|dotallow|dotdeny|dotstatus|dotcontext|dotintent|help)@([A-Za-z0-9_]+)(?:\s+(.+?))?\s*$/i)
+  const bareContext=text.match(/^\/(dotmode|dotallow|dotdeny|dotstatus|dotcontext|dotintent|dot2bot|stop|help)(?:\s+(.+?))?\s*$/i);
+  const cmd=text.match(/^\/(dotmode|dotallow|dotdeny|dotstatus|dotcontext|dotintent|dot2bot|stop|help)@([A-Za-z0-9_]+)(?:\s+(.+?))?\s*$/i)
     ?? (bareContext?[bareContext[0],bareContext[1],username,bareContext[2]]:null);
   if(cmd&&!currentPhoto) {
     if(sender!==inst.owner_chat_id || cmd[2]!.toLowerCase()!==username) return ack();
@@ -119,10 +122,26 @@ export async function handleGroupUpdate(env:Env,ctx:ExecutionContext,m:GroupMess
         '/dotstatus — 当前群设置',
         '/dotcontext N — 最近 0～999 条；0 关闭',
         '/dotintent on|off — 自动回复',
+        '/dot2bot N — Bot 对话剩余次数；0 关闭',
+        '/stop — 停止本群当前任务',
         '/help — 命令说明',
       ].join('\n'),opts));return ack();
     }
-    if(name==='dotstatus') { const p=await getGroupPolicy(db,chat);ctx.waitUntil(commandReply(env,m,`群聊模式：${p?.mode??'off'}；历史上下文：${p?.context_n??0} 条；自动判断：${intentLabel(p?.intent_mode)}。`,opts));return ack(); }
+    if(name==='dotstatus') { const p=await getGroupPolicy(db,chat);ctx.waitUntil(commandReply(env,m,`群聊模式：${p?.mode??'off'}；历史上下文：${p?.context_n??0} 条；自动判断：${intentLabel(p?.intent_mode)}；Bot 对话：${p?.bot_remaining??0} 次。`,opts));return ack(); }
+    if(name==='stop'){
+      if(!arg&&await stopGroupWork(db,chat,sender,m.message_id))ctx.waitUntil(commandReply(env,m,'已停止',opts));
+      return ack();
+    }
+    if(name==='dot2bot'){
+      const p=await getGroupPolicy(db,chat);
+      const say=(v:string)=>ctx.waitUntil(commandReply(env,m,v,opts));
+      if(!arg){say('Bot 对话：剩余 '+(p?.bot_remaining??0)+' 次');return ack();}
+      const n=/^\d+$/.test(arg)?Number(arg):-1;
+      if(!Number.isSafeInteger(n)||n<0||n>999){say('请输入 0～999');return ack();}
+      if(!p||p.mode==='off'){say('请先启用群聊模式');return ack();}
+      if(await configureBotConversation(db,chat,sender,m.message_id,n))say(n?'Bot 对话：剩余 '+n+' 次':'Bot 对话：已关闭');
+      return ack();
+    }
     if(name==='dotintent') {
       const p=await getGroupPolicy(db,chat);
       const say=(v:string)=>ctx.waitUntil(commandReply(env,m,v,opts));
@@ -182,7 +201,7 @@ export async function handleGroupUpdate(env:Env,ctx:ExecutionContext,m:GroupMess
   // Separate recording path: no event, NIM, queue or typing for ordinary messages.
   if(policy&&policy.context_n>0&&policy.mode!=='off'&&m.date>=Math.floor(policy.updated_at/1000)&&m.message_id>policy.context_since)
     await recordGroupHistory(env,chat,m.message_thread_id??0,m.message_id,sender,m.date,text,false,currentPhoto).catch(()=>{});
-  if(!policy||m.date<Math.floor(policy.updated_at/1000)||!allowed(policy,sender,inst.owner_chat_id)) return ack();
+  if(!policy||m.message_id<=policy.stop_since||m.date<Math.floor(policy.updated_at/1000)||!allowed(policy,sender,inst.owner_chat_id)) return ack();
   let q=question(text,entities,username);
   const quotedPhoto=replied&&human(replied.from)&&replied.chat?.id===chat&&(replied.message_thread_id??0)===(m.message_thread_id??0)
     &&Number.isSafeInteger(replied.message_id)&&replied.message_id!<m.message_id&&replied.message_id!>0
@@ -199,14 +218,22 @@ export async function handleGroupUpdate(env:Env,ctx:ExecutionContext,m:GroupMess
     }
   }
   if(!validText(q,2000)) return ack();
-  const image=currentPhoto??quotedPhoto;
+  return admitGroupQuestion(env,ctx,inst,policy,m,updateId,q,intentSince,currentPhoto??quotedPhoto,0,opts);
+}
+async function admitGroupQuestion(env:Env,ctx:ExecutionContext,inst:InstallationRow,policy:Policy,m:GroupMessage,updateId:number,q:string,intentSince:number,image:AttachmentMeta|undefined,botEpoch:number,opts:Options){
+  const db=env.DB,chat=m.chat.id,sender=m.from!.id,now=(opts.now??Date.now)();
+  if(botEpoch){
+    const sub=await getSubscription(db);
+    if(sub?.state!=='active'||sub.expires_at<=now||sub.user_id!==inst.owner_user_id)return ack();
+  }
   const thread=m.message_thread_id??null, topic=`group:${chat}:${thread??0}`;
   const event= 'evt_tg_'+await sha256Hex([inst.bot_id,chat,updateId,m.message_id].join(':'));
   // Atomically bind the question to its route and current policy generation. No private fields or group history copied.
   const admission=await db.batch([
-    db.prepare(`INSERT INTO messages(event_id,update_id,message_id,topic_key,thread_id,message_type,message_date,received_at,text,attachments_json) SELECT ?,?,?,?,?, 'group_text',?,?,?,? WHERE EXISTS(SELECT 1 FROM group_policies WHERE chat_id=? AND revision=? AND mode!='off' AND (?=0 OR (intent_since=? AND intent_mode!='off' AND context_n=? AND context_since=?))) ON CONFLICT(update_id) DO NOTHING`).bind(event,updateId,m.message_id,topic,thread,m.date,now,q,image?JSON.stringify([image]):null,chat,policy.revision,intentSince,intentSince,policy.context_n,policy.context_since),
-    db.prepare(`INSERT OR IGNORE INTO group_questions(event_id,chat_id,sender_id,policy_revision,intent_since) SELECT event_id,?,?,?,? FROM messages WHERE event_id=? AND message_type='group_text' AND topic_key=?`).bind(chat,sender,policy.revision,intentSince,event,topic),
+    db.prepare(`INSERT INTO messages(event_id,update_id,message_id,topic_key,thread_id,message_type,message_date,received_at,text,attachments_json) SELECT ?,?,?,?,?, 'group_text',?,?,?,? WHERE EXISTS(SELECT 1 FROM group_policies WHERE chat_id=? AND revision=? AND mode!='off' AND ? > stop_since AND (?=0 OR (intent_since=? AND intent_mode!='off' AND context_n=? AND context_since=?)) AND (?=0 OR (bot_epoch=? AND bot_remaining>0 AND ? > bot_epoch))) ON CONFLICT(update_id) DO NOTHING`).bind(event,updateId,m.message_id,topic,thread,m.date,now,q,image?JSON.stringify([image]):null,chat,policy.revision,m.message_id,intentSince,intentSince,policy.context_n,policy.context_since,botEpoch,botEpoch,m.message_id),
+    db.prepare(`INSERT OR IGNORE INTO group_questions(event_id,chat_id,sender_id,policy_revision,intent_since,bot_epoch) SELECT event_id,?,?,?,?,? FROM messages WHERE event_id=? AND message_type='group_text' AND topic_key=?`).bind(chat,sender,policy.revision,intentSince,botEpoch,event,topic),
   ]);
+  if(botEpoch&&(await getGroupRoute(db,event))?.bot_epoch!==botEpoch)return ack();
   const sub=await getSubscription(db);
   if(sub?.state!=='active'||sub.expires_at<=now||sub.user_id!==inst.owner_user_id) return ack();
   if(admission[0]?.meta.changes===1) ctx.waitUntil(pulseTyping(()=>groupResponseStatus(env,event,'keep',opts)));
@@ -237,7 +264,7 @@ export async function readGroupQuestion(env:Env,ctx:ExecutionContext,id:string) 
   const historyBlocks:unknown[]=[], historyImages:unknown[]=[];
   let remaining=imageLimit-(current?.metadata.ok&&'byte_size' in current.metadata?current.metadata.byte_size:0);
   // Load only selected same-topic photos, once the question was authorized; never for the decision provider.
-  for(const ref of history?.images??[]){
+  for(const ref of route.bot_epoch?[]:(history?.images??[])){
     if(!await history!.stillAllowed())break;
     try{
       requireValid(remaining>0,'file_too_large');
@@ -251,7 +278,7 @@ export async function readGroupQuestion(env:Env,ctx:ExecutionContext,id:string) 
   }
   await getQuestion(env,id);
   const includeHistory=history&&await history.stillAllowed();
-  return {metadata:{ok:true,scope:'group_public',event_id:id,text:msg.text,
+  return {metadata:{ok:true,scope:'group_public',event_id:id,text:msg.text,...(route.bot_epoch?{sender_kind:'bot'}:{}),
     ...(current?{image:current.metadata}:{}),
     ...(includeHistory?{history:history.text,...(historyImages.length?{history_images:historyImages}:{})}:{})},
     blocks:[...(current?.block?[current.block]:[]),...(includeHistory?historyBlocks:[])]};
@@ -295,6 +322,7 @@ export async function groupResponseStatus(env:Env,id:string,action:'begin'|'keep
 // callback cannot consume another image-generation request; policy changes fence it.
 export async function claimGroupImage(env:Env,id:string) {
   const {msg,route}=await getQuestion(env,id);
+  requireValid(!route.bot_epoch,'bot_text_only');
   requireValid(msg.read_at!==null,'group_question_unread');
   const now=Date.now();
   requireValid(now < msg.received_at+1800000,'progress_expired');
@@ -307,6 +335,7 @@ export async function claimGroupImage(env:Env,id:string) {
 }
 export async function sendGroupImage(env:Env,id:string,mime:unknown,data:string,caption?:string,opts:Options={}) {
   const {msg,route}=await getQuestion(env,id);
+  requireValid(!route.bot_epoch,'bot_text_only');
   const claim=await env.DB.prepare('SELECT image_claimed_at FROM group_questions WHERE event_id=?').bind(id).first<{image_claimed_at:number|null}>();
   requireValid(claim?.image_claimed_at!=null,'group_image_not_claimed');
   requireValid(Date.now()<claim.image_claimed_at+1800000,'progress_expired');
@@ -333,6 +362,8 @@ const managementCommands=[
   {command:'dotstatus',description:'查看当前群模式'},
   {command:'dotcontext',description:'历史消息条数：0～999'},
   {command:'dotintent',description:'自动回复：on / off'},
+  {command:'dot2bot',description:'Bot 对话次数：0～999'},
+  {command:'stop',description:'停止本群当前任务'},
   {command:'help',description:'查看快捷指令说明'},
 ];
 async function registerOwnerGroupMenu(env:Env,chat:number,opts:Options={}) {
