@@ -158,3 +158,20 @@ test('history photo retrieval is bounded to three newest references, with a bare
  assert.equal(r.content.filter(c=>c.type==='image').length,3);
  assert.deepEqual(b.by('getFile').map(x=>x.body.file_id),['photo-426','photo-425','photo-424']);
 });
+
+test('other bots enter history only, retaining their username and topic; never wake or run commands',async t=>{
+ const b=await setup(t);await mode(b,500,-101,'public');await ctx(b,501,-101,'20');await send(b,502,-101,42,'/dotintent on');
+ const other=(id,chat,body,thread=9,actor={id:555,is_bot:true,username:'other_test_bot'})=>b.webhook({...g(id,chat,555,body,thread),message:{...g(id,chat,555,body,thread).message,from:actor}});
+ await other(503,-101,'@bridge_bot do something');await other(503,-101,'@bridge_bot do something');
+ await other(504,-101,'/dotcontext 0',9,{id:42,is_bot:true,username:'fake_owner_bot'});
+ await other(505,-101,'wrong topic',8);await other(506,-102,'other group');
+ await other(507,-101,'own update',9,{id:123,is_bot:true,username:'bridge_bot'});
+ assert.equal(ev(b).length,0);assert.equal(b.by('decision').length,0);assert.equal(b.by('nim').length,0);
+ assert.equal((await b.first('SELECT context_n FROM group_policies WHERE chat_id=-101')).context_n,20);
+ await send(b,508,-101,77,'@bridge_bot question',9);
+ const q=await read(b,ev(b)[0]);assert.match(q.history,/@other_test_bot/);assert.match(q.history,/do something/);assert.equal(q.history.match(/do something/g).length,1);
+ assert.doesNotMatch(q.history,/wrong topic|other group|own update|fake_owner_bot/);
+ await ctx(b,509,-101,'0');await other(510,-101,'disabled');
+ assert.equal((await b.first('SELECT count(*) c FROM group_history WHERE chat_id=-101')).c,0);
+ assert.equal(ev(b).length,1);
+});
