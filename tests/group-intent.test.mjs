@@ -136,3 +136,13 @@ test('natural-language image captions follow group intent while the image never 
  assert.equal((await b.tool('telegram_read_group_question',{event_id:ev(b)[0]})).ok,false);
  assert.equal(b.by('getFile').length,0);
 });
+
+test('other bot text is pseudonymous decision history, never the latest candidate or falsely labeled Dot',async t=>{
+ const b=await setup(t);await send(b,600,-105,42,'/dotmode public');await send(b,601,-105,42,'/dotcontext 20');await send(b,602,-105,42,'/dotintent on');
+ await send(b,603,-105,555,'other bot test reply',{from:{id:555,is_bot:true,username:'external_test_bot'},message_thread_id:9});
+ assert.equal(b.by('decision').length,0);assert.equal(ev(b).length,0);
+ b.handlers.decision=()=>score(.01);await send(b,604,-105,77,'ordinary human message',{message_thread_id:9});
+ const state=b.by('decision').at(-1).body.state;
+ assert.match(state,/Bot \d+: other bot test reply/);assert.doesNotMatch(state,/Dot: other bot test reply|external_test_bot|555/);
+ assert.equal(ev(b).length,0);
+});
