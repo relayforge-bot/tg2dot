@@ -7,7 +7,7 @@ import { deliverMessageEvent } from './events.ts';
 import { destination, pulseTyping, requireValid, sendOnce, updateResponseStatusForRoute, validText, type Options } from './outbound.ts';
 import { botIdFromToken, callTelegramApi, TelegramApiError } from './telegram.ts';
 
-type Actor={id:number;is_bot:boolean};
+type Actor={id:number;is_bot:boolean;username?:string};
 type ImageFile=Omit<AttachmentMeta,'type'>;
 type ImageSource={photo?:ImageFile[];document?:ImageFile};
 interface GroupMessage extends ImageSource { message_id:number;date:number;chat:{id:number;type:string};from?:Actor; text?:string;caption?:string;entities?:{type:string;offset:number;length:number}[];caption_entities?:GroupMessage['entities'];message_thread_id?:number;reply_to_message?:Partial<GroupMessage> }
@@ -69,7 +69,8 @@ export async function handleGroupJoin(env:Env,ctx:ExecutionContext,u:GroupMember
 
 const intentLabel=(mode:IntentMode|undefined)=>mode==='test'?'on':mode==='on'?'production':'off';
 const blockedKeys=['forward_origin','forward_date','forward_from','forward_from_chat','forward_sender_name','is_automatic_forward','external_reply','business_connection_id','edit_date','sender_chat','via_bot'];
-function human(a:Actor|undefined):a is Actor {return !!a && a.is_bot===false && Number.isSafeInteger(a.id)&&a.id>0;}
+function actor(a:Actor|undefined):a is Actor {return !!a && typeof a.is_bot==='boolean' && Number.isSafeInteger(a.id)&&a.id>0;}
+function human(a:Actor|undefined):a is Actor {return actor(a)&&a.is_bot===false;}
 function question(text:string, entities:GroupMessage['entities'], username:string) {
   // Explicitly addressed command works while Telegram's group privacy mode remains enabled.
   const command=text.match(/^\/ask@([A-Za-z0-9_]+)\s+([\s\S]+)$/i);
@@ -84,12 +85,20 @@ async function commandReply(env:Env,m:GroupMessage,text:string,opts:Options) {
 }
 export async function handleGroupUpdate(env:Env,ctx:ExecutionContext,m:GroupMessage,updateId:number,opts:Options={}) {
   const db=env.DB,token=env.TELEGRAM_BOT_TOKEN, now=(opts.now??Date.now)();
-  if(!['group','supergroup'].includes(m.chat?.type)||!Number.isSafeInteger(m.chat.id)||m.chat.id>=0||!human(m.from)||!Number.isSafeInteger(m.message_id)||m.message_id<=0||!Number.isSafeInteger(m.date)||m.date<=0||m.date>8640000000000||(m.text!=null&&typeof m.text!=='string')||(m.caption!=null&&typeof m.caption!=='string')||blockedKeys.some(k=>k in m)||(m.message_thread_id!=null&&(!Number.isSafeInteger(m.message_thread_id)||m.message_thread_id<=0))) return ack();
+  if(!['group','supergroup'].includes(m.chat?.type)||!Number.isSafeInteger(m.chat.id)||m.chat.id>=0||!actor(m.from)||!Number.isSafeInteger(m.message_id)||m.message_id<=0||!Number.isSafeInteger(m.date)||m.date<=0||m.date>8640000000000||(m.text!=null&&typeof m.text!=='string')||(m.caption!=null&&typeof m.caption!=='string')||blockedKeys.some(k=>k in m)||(m.message_thread_id!=null&&(!Number.isSafeInteger(m.message_thread_id)||m.message_thread_id<=0))) return ack();
   const inst=await getInstallation(db);
   if(inst?.state!=='active'||!inst.owner_chat_id||inst.bot_id!==botIdFromToken(token)||!inst.bot_username||!inst.webhook_active) return ack();
   const currentPhoto=groupPhoto(m);
   if(typeof m.text!=='string'&&!currentPhoto)return ack();
   const username=inst.bot_username.toLowerCase(), text=m.text??m.caption??'', sender=m.from.id, chat=m.chat.id;
+  if(m.from.is_bot){
+    if(sender===inst.bot_id)return ack();
+    const policy=await getGroupPolicy(db,chat);
+    const botUsername=typeof m.from.username==='string'&&/^[A-Za-z0-9_]{1,64}$/.test(m.from.username)?m.from.username:undefined;
+    if(policy&&policy.context_n>0&&policy.mode!=='off'&&m.date>=Math.floor(policy.updated_at/1000)&&m.message_id>policy.context_since)
+      await recordGroupHistory(env,chat,m.message_thread_id??0,m.message_id,sender,m.date,text,true,currentPhoto,botUsername).catch(()=>{});
+    return ack();
+  }
   const entities=m.text!=null?m.entities:m.caption_entities;
   const replied=m.reply_to_message;
   const directReply=!!(replied?.from?.is_bot===true&&replied.from.id===inst.bot_id&&replied.chat?.id===chat&&Number.isSafeInteger(replied.message_id)&&replied.message_id!>0&&(replied.message_thread_id??0)===(m.message_thread_id??0));
