@@ -18,7 +18,7 @@ test('owner adding bot registers owner-only shortcuts and activates public, no D
  const guide=b.by('sendMessage')[0].body;assert.equal(guide.chat_id,-301);assert.match(guide.text,/群聊模式：public/);assert.match(guide.text,/20 条/);assert.match(guide.text,/自动回复：已开启/);assert.match(guide.text,/请征得群员同意/);assert.doesNotMatch(guide.text,/\/init|初始化/);
  assert.deepEqual(b.by('setMyCommands')[0].body.scope,{type:'chat_member',chat_id:-301,user_id:42});
  assert.ok(!b.by('setMyCommands')[0].body.commands.some(x=>x.command==='init'));
- const p=await b.first('SELECT * FROM group_policies WHERE chat_id=-301');assert.equal(p.mode,'public');assert.equal(p.context_n,20);assert.equal(p.intent_mode,'test');assert.equal(p.intent_since,1);
+ const p=await b.first('SELECT * FROM group_policies WHERE chat_id=-301');assert.equal(p.mode,'public');assert.equal(p.context_n,20);assert.equal(p.intent_mode,'test');assert.equal(p.intent_since,1);assert.equal(p.bot_remaining,0);assert.equal(p.bot_epoch,0);
  await b.webhook(update);await b.webhook(join(502,-301,42,'member','administrator'));
  assert.equal(b.by('sendMessage').length,1);assert.equal(b.by('event').length,0);assert.equal(b.by('decision').length,0);
  b.handlers.decision=()=>Response.json({answers:{reply:{type:'noul',noul:.01}}});
@@ -68,9 +68,12 @@ test('rejoin invalidates prior group routes and excludes old history without del
  await b.run("INSERT INTO group_history(chat_id,thread_id,message_id,sender_id,message_date,text,is_bot) VALUES(-350,0,552,77,?,'old-history-marker',0)",prior);
  await b.webhook(message(553,{chat:{id:-350,type:'supergroup'},from:{id:77,is_bot:false},text:'@bridge_bot hello',entities:[{type:'mention',offset:0,length:11}]}));
  const oldEvent=b.by('event').at(-1).body.eventId;
+ await b.webhook({...msg(5531,-350,42,'/dot2bot 5'),message:{...msg(5531,-350,42,'/dot2bot 5').message,message_id:554}});
+ assert.equal((await b.first('SELECT bot_remaining FROM group_policies WHERE chat_id=-350')).bot_remaining,5);
  await b.webhook(join(554,-350));await wait(()=>b.by('sendMessage').some(x=>x.body.chat_id===-350&&x.body.text.includes('20 条')));
  b.handlers.decision=()=>Response.json({answers:{reply:{type:'noul',noul:.01}}});
  assert.equal((await b.tool('telegram_read_group_question',{event_id:oldEvent})).ok,false);
+ assert.equal((await b.first('SELECT bot_remaining FROM group_policies WHERE chat_id=-350')).bot_remaining,0);
  await b.webhook(msg(555,-350,77,'new-history-marker'));
  await b.webhook(msg(556,-350,77,'another message'));
  assert.equal(b.by('decision').length,2);
