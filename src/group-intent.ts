@@ -17,6 +17,7 @@ type Candidate={chat:number;thread:number;id:number;sender:number;current:string
 type Row={message_id:number;sender_id:number;is_bot:number;text:string;summary:string|null};
 const clip=(s:string,n:number)=>s.slice(0,n).replace(/[\uD800-\uDBFF]$/,'');
 async function decisionState(env:Env,p:Policy,c:Candidate){
+ const ownBot=(await getInstallation(env.DB))?.bot_id;
  const members=new Map<number,number>([[c.sender,1]]);
  const rows=p.context_n>0&&p.context_since<c.id?(await env.DB.prepare('SELECT message_id,sender_id,is_bot,text,summary FROM group_history WHERE chat_id=? AND thread_id=? AND message_id>? AND message_id<? AND message_date>=COALESCE((SELECT join_date FROM group_onboarding WHERE chat_id=?),0) ORDER BY message_id DESC LIMIT ?')
  .bind(c.chat,c.thread,p.context_since,c.id,c.chat,p.context_n).all<Row>()).results:[];
@@ -25,7 +26,7 @@ async function decisionState(env:Env,p:Policy,c:Candidate){
   if(!members.has(row.sender_id))members.set(row.sender_id,members.size+1);
   const long=Array.from(row.text).length>LONG_MESSAGE_CHARS;
   const body=redactDecisionText(long?clip(row.summary??extractSummary(row.text),MAX_SUMMARY_CHARS):row.text).replace(/\s+/gu,' ').trim();
-  const line=(row.is_bot?'Dot':'成员'+members.get(row.sender_id))+': '+body;
+  const line=(row.is_bot?(row.sender_id===ownBot?'Dot':'Bot '+members.get(row.sender_id)):'成员'+members.get(row.sender_id))+': '+body;
   if(size+line.length+(lines.length?1:0)>MAX_HISTORY_CHARS)break;
   lines.push(line);size+=line.length+(lines.length>1?1:0);
  }
